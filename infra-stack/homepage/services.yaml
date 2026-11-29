@@ -94,6 +94,10 @@
         href: https://syncthing-hermes-node.home.stefancyliax.de
         icon: syncthing
         description: Sync Obsidian Vault
+    - Executor:
+        href: https://executor.home.stefancyliax.de
+        icon: mdi-connection
+        description: MCP Gateway for AI Agents
     - Hindsight:
         href: https://hindsight.home.stefancyliax.de
         icon: network

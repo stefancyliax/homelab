@@ -205,6 +205,31 @@ services:
       timeout: 5s
       retries: 6
 
+  # Executor: MCP gateway for the agents (test). One endpoint (/org/<org>/mcp) in front of
+  # the connected accounts and local services; the agents authenticate with a personal access
+  # token. Own login: the first user to sign up becomes the owner. Runs no model.
+  # All state lives in executor_data: the embedded database (PGlite), the apps, and the
+  # generated auth-secret.key and encryption.key. Losing encryption.key means reconnecting
+  # every account, so keep a copy of it outside the volume.
+  # Beta only, so the tag is pinned. Upgrade: back up the volume, bump the tag.
+  executor:
+    image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.79
+    container_name: executor
+    init: true
+    restart: unless-stopped
+    ports:
+      - "4400:4400"
+    environment:
+      # Must match the URL in the browser exactly, or sign-in is rejected
+      BETTER_AUTH_URL: "https://executor.home.stefancyliax.de"
+      # App code may reach private addresses (LAN, Tailscale) to wrap the local services.
+      # Applies to every app in the instance, so install only apps you wrote or read.
+      EXECUTOR_APPS_ALLOW_PRIVATE_FETCH: "true"
+      EXECUTOR_NO_UPDATE_CHECK: "1"
+      DO_NOT_TRACK: "1"
+    volumes:
+      - executor_data:/app/data
+
 volumes:
   speaches_hf_cache:
   nocodb_data:
@@ -213,6 +238,7 @@ volumes:
   llama_models:
   synapse_data:
   synapse_db:
+  executor_data:
 
 configs:
   # Synapse's public config. Inline because Hawser deploys only this file: relative bind mounts

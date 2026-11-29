@@ -40,7 +40,7 @@ Some services run on dedicated VMs or specialized hardware — these are noted b
 | [Hindsight](https://github.com/vectorize-io/hindsight) (work instance) | Docker Compose (`work-tools-stack`, `work-tools-node` on `phil`) | 🚧 Deployed |
 | [Synapse](https://github.com/element-hq/synapse) (Matrix) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🔲 Planned |
 | pilot | To be defined (`agent-tools-node`) | 🔲 Planned |
-| [Executor](https://executor.sh/) (MCP gateway) | To be defined (`agent-tools-node`) | 🔲 Planned |
+| [Executor](https://executor.sh/) (MCP gateway) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🧪 Test |
 | Embedding Service (`google/embeddinggemma-2`) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🚧 Deployed |
 | Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🚧 Deployed |
 | Hermes Chat | Native service (`hermes-node`) | 🚧 Deployed — 🔲 move to `agent-node` in progress (upstream install as user `kay`, Nous Portal) |

@@ -178,6 +178,12 @@
 		reverse_proxy 10.1.23.65:8096
 	}
 
+	# Executor (own login; no forward_auth, the agents' MCP calls carry a bearer token)
+	@executor host executor.home.stefancyliax.de
+	handle @executor {
+		reverse_proxy 10.1.23.12:4400
+	}
+
 	# NocoDB (Protected by Authelia)
 	@nocodb host nocodb.home.stefancyliax.de
 	handle @nocodb {

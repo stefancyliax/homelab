@@ -189,7 +189,7 @@ Storage and Jellyfin share one VM because Jellyfin needs both the disks and the 
 
 #### Agent Tools Node (`agent-tools-node`, NixOS VM)
 
-**Status:** ✅ Running on `vault`, with the Compose services below, Garage and artifact hosting. 🔲 Planned: pilot, [Executor](https://executor.sh/) (MCP gateway for the agents).
+**Status:** ✅ Running on `vault`, with the Compose services below, Garage and artifact hosting. 🧪 Test: [Executor](https://executor.sh/) (MCP gateway for the agents). 🔲 Planned: pilot.
 
 The services the AI agents and workflows rely on, kept apart from the general apps on `services-node` and from the agents themselves on `agent-node`.
 
@@ -202,6 +202,7 @@ The services the AI agents and workflows rely on, kept apart from the general ap
 | [Garage](https://garagehq.deuxfleurs.fr/) S3 (~100 GB, dev use) | Native NixOS service (`services.garage`, `modules/garage.nix`). Data on the SATA SSD passed through from `vault` (XFS, `/mnt/garage`), metadata on the VM disk |
 | Artifact hosting (Claude/Gemini HTML artifacts) | One Garage website bucket behind one Caddy route on `infra-node`; each artifact is a path, published by an S3 upload. No authentication |
 | [Synapse](https://github.com/element-hq/synapse) (Matrix homeserver) | 🔲 Docker Compose (`agent-tools-stack`), `synapse` + `synapse-db` (Postgres). Chat with Hermes from Element on the phone and laptop. See [Matrix homeserver](#matrix-homeserver) |
+| [Executor](https://executor.sh/) (MCP gateway) | 🧪 Docker Compose (`agent-tools-stack`), test. One MCP endpoint for the agents in front of the connected accounts and local services, at `https://executor.home.stefancyliax.de/org/<org>/mcp` (port 4400, own login, no Authelia, since the agents send a bearer token). Pinned beta image; all state, including the generated `encryption.key`, in the `executor_data` volume. `EXECUTOR_APPS_ALLOW_PRIVATE_FETCH=true` lets app code reach the LAN and Tailscale, for every app in the instance, so only self-written or reviewed apps get installed |
 | pilot | To be defined |
 | Embedding Service (`google/embeddinggemma-2`) | Docker Compose (`agent-tools-stack`), `hindsight-embeddings`: llama.cpp sidecar at `10.1.23.12:8082`, used by both Hindsight instances |
 | Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`), `hindsight-llm`: llama.cpp sidecar on CPU at `10.1.23.12:8081`. Serves retain and consolidation for the private Hindsight and all LLM calls of the work instance |
