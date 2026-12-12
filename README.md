@@ -172,9 +172,9 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [ ] **`agent-node`:** Headless NixOS VM on `vault` where Hermes, Claude Code and Antigravity run all the time as the shared user `kay`, reached through Claude/Antigravity Remote Control, Matrix (Hermes) and the herdr desktop app. With the repos, the Obsidian vault (Obsidian Sync), Hindsight as memory and systemd timers for the maintenance flows. See [architecture.md](docs/architecture.md#agent-node-nixos-vm).
     - [x] In the config: the `kay` user, Claude Code from `nixpkgs-claude`, `obsidian-headless`.
     - [ ] Hermes installed upstream as `kay` (`scripts/install.sh` into `~/.hermes`, not from Nix, so `hermes plugins install` and `hermes update` work), with its gateway as `kay`'s systemd user service (`hermes gateway install`). Nous Portal as provider.
-    - [ ] Antigravity (`agy`) installed upstream as `kay` (`curl -fsSL https://antigravity.google/cli/install.sh | bash`, into `~/.local/bin/agy`, not from Nix, so its built-in background auto-updater works).
-    - [ ] One-time logins as `kay`: `hermes auth add nous` (then `hermes model`), `claude`, `agy`, `ob`.
-    - [ ] Always-on Claude Remote Control (`claude remote-control`) and Antigravity Remote Control (`agy remote-control`), declared as services for `kay`.
+    - [x] Antigravity (`agy`) installed upstream as `kay` (`curl -fsSL https://antigravity.google/cli/install.sh | bash`, into `~/.local/bin/agy`, not from Nix, so its built-in background auto-updater works), logged in, and Remote Control running as `kay`'s systemd user service (`agy remote-control start --name agent-node`).
+    - [ ] One-time logins as `kay`: `hermes auth add nous` (then `hermes model`), `claude` (`agy` and `ob` done).
+    - [ ] Always-on Claude Remote Control (`claude remote-control`) declared as a service for `kay`.
     - [ ] Hermes on Matrix: `MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token and `MATRIX_ALLOWED_USERS` in `~/.hermes/.env`; STT through Speaches (`stt.provider: openai`, `stt.openai.base_url: http://10.1.23.12:8000/v1`, `stt.openai.model: deepdml/faster-whisper-large-v3-turbo-ct2` in `config.yaml`).
     - [x] Obsidian Sync: vault "Knowledgebase" at `/home/kay/knowledgebase`, kept current by the `obsidian-sync` service.
     - [ ] Repos under `/home/kay/repos`, with GitHub credentials for `kay`.
