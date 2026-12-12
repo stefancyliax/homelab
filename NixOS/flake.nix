@@ -6,7 +6,7 @@
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     # Only provides the github-runner package; bumped independently of the other inputs
     nixpkgs-runner.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Only provides claude-code (plus antigravity-cli and obsidian-headless on agent-node);
+    # Only provides claude-code (plus obsidian-headless on agent-node);
     # bumped independently, so updating it doesn't rebuild the CUDA packages the gpu-worker
     # takes from nixpkgs-unstable
     nixpkgs-claude.url = "github:NixOS/nixpkgs/nixos-unstable";

@@ -46,16 +46,21 @@
   # user service (`hermes gateway install`), kept alive by linger. Its uv-managed Python
   # needs nix-ld, which modules/hermes.nix enables.
 
+  # ── Antigravity (agy) ───────────────────────────────────────────────────────────────
+  # Not in this config: installed upstream as kay
+  # (`curl -fsSL https://antigravity.google/cli/install.sh | bash`, into ~/.local/bin/agy)
+  # so its built-in background auto-updater keeps it current without waiting on
+  # nixpkgs-claude. Its prebuilt binary runs through nix-ld (modules/hermes.nix).
+  environment.localBinInPath = true;
+
   # ── Agent tooling ───────────────────────────────────────────────────────────────────
-  # The dev tools for the agents (nix-ld, node, python, ...) come from modules/hermes.nix. Claude
-  # Code and Antigravity from their own nixos-unstable input (nixpkgs-claude): both ship
-  # new versions far more often than the stable channel picks them up, and can't
-  # self-update from the Nix store. Bump with `nix flake update nixpkgs-claude`.
+  # The dev tools for the agents (nix-ld, node, python, ...) come from modules/hermes.nix.
+  # Claude Code comes from its own nixos-unstable input (nixpkgs-claude): it ships new
+  # versions far more often than the stable channel picks them up, and can't self-update
+  # from the Nix store. Bump with `nix flake update nixpkgs-claude`.
   # No herdr package: the herdr desktop app brings its own backend (herdr-core).
   environment.systemPackages = [
     pkgs-claude.claude-code
-    # Antigravity's terminal agent (`agy`), reached through Antigravity Remote Control
-    pkgs-claude.antigravity-cli
     # Obsidian Sync without the desktop app (`ob` CLI). Only in nixos-unstable so far,
     # so it comes from nixpkgs-claude too.
     pkgs-claude.obsidian-headless
