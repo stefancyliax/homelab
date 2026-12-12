@@ -203,7 +203,7 @@ The services the AI agents and workflows rely on, kept apart from the general ap
 | Artifact hosting (Claude/Gemini HTML artifacts) | One Garage website bucket behind one Caddy route on `infra-node`; each artifact is a path, published by an S3 upload. No authentication |
 | [Synapse](https://github.com/element-hq/synapse) (Matrix homeserver) | 🔲 Docker Compose (`agent-tools-stack`), `synapse` + `synapse-db` (Postgres). Chat with Hermes from Element on the phone and laptop. See [Matrix homeserver](#matrix-homeserver) |
 | [Executor](https://executor.sh/) (MCP gateway) | 🧪 Docker Compose (`agent-tools-stack`), test. One MCP endpoint for the agents in front of the connected accounts and local services, at `https://executor.home.stefancyliax.de/org/<org>/mcp` (port 4400, own login, no Authelia, since the agents send a bearer token). Pinned beta image; all state, including the generated `encryption.key`, in the `executor_data` volume. `EXECUTOR_APPS_ALLOW_PRIVATE_FETCH=true` lets app code reach the LAN and Tailscale, for every app in the instance, so only self-written or reviewed apps get installed |
-| Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`), `chromium` + `chromium-cdp` (`alpine/socat`) + `playwright-mcp`. Shared headed Chromium with persistent profile (`chromium_config`) for the agents on `agent-node`. See [Agent Browser](#agent-browser) |
+| Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`), `chromium` + `playwright-mcp`. Shared headed Chromium with persistent profile (`chromium_config`), reached by the agents solely through Executor's `agent-browser` app (no CDP/MCP ports exposed on the LAN). See [Agent Browser](#agent-browser) |
 | pilot | To be defined |
 | Embedding Service (`google/embeddinggemma-2`) | Docker Compose (`agent-tools-stack`), `hindsight-embeddings`: llama.cpp sidecar at `10.1.23.12:8082`, used by both Hindsight instances |
 | Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`), `hindsight-llm`: llama.cpp sidecar on CPU at `10.1.23.12:8081`. Serves retain and consolidation for the private Hindsight and all LLM calls of the work instance |
@@ -278,13 +278,8 @@ A shared **headed** Chromium instance for Claude Code, Antigravity (`agy`) and H
 |---|---|
 | Human UI | Selkies web UI on `10.1.23.12:3010`, exposed behind Caddy + Authelia at `https://browser.home.stefancyliax.de`. Open it to log in once, complete 2FA/verification, or watch an agent live |
 | Persistent profile | Stored in the `chromium_config` volume at `/config/chrome-profile` (`--user-data-dir` is required since Chromium 136+, otherwise `--remote-debugging-port` is ignored). Cookies and logins persist across restarts |
-| Direct CDP | `chromium-cdp` (`alpine/socat`, sharing `chromium`'s network namespace) bridges loopback `127.0.0.1:9222` to `10.1.23.12:9222` for Hermes (`browser.cdp_url: "http://10.1.23.12:9222"` in `~/.hermes/config.yaml`) and CLI browser tools |
-| Playwright MCP | `playwright-mcp` (`mcr.microsoft.com/playwright/mcp`, also sharing `chromium`'s network namespace) connects to `http://127.0.0.1:9222` with `--shared-browser-context` and serves Streamable HTTP at `http://10.1.23.12:8931/mcp` (or `http://chromium:8931/mcp` from sibling containers such as Executor) |
-
-Wiring the agents on `agent-node` (as `kay`):
-- **Hermes:** set `browser.cdp_url: "http://10.1.23.12:9222"` in `~/.hermes/config.yaml` (or add the Playwright MCP URL).
-- **Claude Code:** `claude mcp add --transport http playwright http://10.1.23.12:8931/mcp` (or expose it through Executor).
-- **Antigravity (`agy`):** add `http://10.1.23.12:8931/mcp` as an HTTP MCP server in `~/.gemini/antigravity-cli/settings.json` (or via Executor).
+| CDP & Playwright MCP (internal only) | Chromium's CDP (`127.0.0.1:9222`) and `playwright-mcp` (`:8931`) are **not** published on the LAN. `playwright-mcp` (`mcr.microsoft.com/playwright/mcp`) shares `chromium`'s network namespace, attaches to `http://127.0.0.1:9222` with `--shared-browser-context`, and serves Streamable HTTP only on the internal `agent-tools-stack` Docker network (`http://chromium:8931/mcp`) |
+| Agent access (via Executor) | Executor wraps `http://chromium:8931/mcp` as its `agent-browser` app, so Claude Code, Antigravity (`agy`), and Hermes authenticate through Executor (with tool call logging) rather than hitting an unauthenticated browser port on the LAN |
 
 #### Work Tools Node (`work-tools-node`, NixOS VM)
 
@@ -334,7 +329,7 @@ All three run as one shared user, `kay`, so they work on the same repo checkouts
 | Repos | Checked out under `/home/kay/repos` (e.g. `homelab`); Hermes' working directory. 🔲 GitHub credentials for `kay` |
 | Obsidian vault | Kept current via Obsidian Sync with the official headless client (replaces the Syncthing copy on `hermes-node`). `obsidian-headless` (`ob` CLI) from `nixpkgs-claude`; the `obsidian-sync` service runs `ob sync --continuous` as `kay` on `/home/kay/knowledgebase` (vault "Knowledgebase", both ways, no app settings) |
 | Memory | 🔲 All three agents connect to Hindsight on [`agent-tools-node`](#agent-tools-node-nixos-vm): Hermes through its Hindsight memory plugin, Claude Code and Antigravity presumably through MCP |
-| Browser | 🔲 Shared headed Chromium on [`agent-tools-node`](#agent-browser): Hermes via direct CDP (`http://10.1.23.12:9222`), Claude Code and Antigravity via Playwright MCP (`http://10.1.23.12:8931/mcp` or Executor), with human takeover at `https://browser.home.stefancyliax.de` |
+| Browser | 🔲 Shared headed Chromium on [`agent-tools-node`](#agent-browser), reached by all three agents through Executor's `agent-browser` app (no unauthenticated CDP/MCP ports on the LAN), with human takeover at `https://browser.home.stefancyliax.de` |
 | Automatic maintenance flows | Scheduled agent runs: systemd timers calling `claude -p` / `agy -p`, plus Hermes' own cron |
 | Artifact publishing | ✅ Garage write key from Agenix, linked as `/home/kay/.aws/credentials` (profile `garage`); the agents upload with the `publish-s3` skill. Other AWS profiles on this node have to go into the same secret |
 
