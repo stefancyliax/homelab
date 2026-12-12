@@ -236,8 +236,8 @@ services:
   # sign in or handle 2FA/verification manually.
   # Chromium 136+ ignores --remote-debugging-port on the default profile directory, so
   # --user-data-dir=/config/chrome-profile is required.
-  # chromium-cdp and playwright-mcp share this container's network namespace, so their
-  # host ports are published here.
+  # CDP (127.0.0.1:9222) and Playwright MCP (:8931) are NOT published to the LAN — only
+  # Executor reaches Playwright MCP over the internal Compose network (http://chromium:8931/mcp).
   chromium:
     image: lscr.io/linuxserver/chromium:latest
     container_name: chromium
@@ -247,8 +247,6 @@ services:
     shm_size: "1gb"
     ports:
       - "3010:3000"  # Selkies web UI (plain HTTP; proxied by Caddy behind Authelia)
-      - "9222:9223"  # Direct LAN CDP via chromium-cdp (for Hermes browser.cdp_url / CLIs)
-      - "8931:8931"  # Playwright MCP Streamable HTTP at /mcp (for Claude, agy, Hermes)
     environment:
       PUID: "1000"
       PGID: "1000"
@@ -264,22 +262,10 @@ services:
       retries: 6
       start_period: 30s
 
-  # Bridges Chromium's loopback-only CDP listener (127.0.0.1:9222) to 0.0.0.0:9223 inside
-  # chromium's network namespace so agent-node can reach CDP at http://10.1.23.12:9222.
-  chromium-cdp:
-    image: alpine/socat:latest
-    container_name: chromium-cdp
-    restart: unless-stopped
-    network_mode: "service:chromium"
-    command: ["TCP-LISTEN:9223,fork,reuseaddr", "TCP:127.0.0.1:9222"]
-    depends_on:
-      chromium:
-        condition: service_healthy
-
-  # Playwright MCP server (Streamable HTTP at http://10.1.23.12:8931/mcp, or
-  # http://chromium:8931/mcp from sibling containers like Executor). Shares chromium's
+  # Playwright MCP server (Streamable HTTP at http://chromium:8931/mcp inside this stack's
+  # Docker network only, consumed by Executor's `agent-browser` app). Shares chromium's
   # network namespace so it talks to CDP on 127.0.0.1:9222 directly; --shared-browser-context
-  # lets all three agents share the same persistent browser session.
+  # lets all agents share the same persistent browser session.
   playwright-mcp:
     image: mcr.microsoft.com/playwright/mcp:latest
     container_name: playwright-mcp
@@ -299,6 +285,7 @@ services:
     depends_on:
       chromium:
         condition: service_healthy
+        restart: true
 
 volumes:
   speaches_hf_cache:

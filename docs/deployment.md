@@ -367,7 +367,7 @@ Mark the service as enrolled in the table below.
 | Artifact hosting | ❌ None | ⏭️ Skip | — | Deliberately open on LAN/Tailscale; static pages served by Garage |
 | Garage S3 API | ❌ None | ⏭️ Skip | — | API-only, authenticated by S3 access keys |
 | Agent Browser (Chromium UI) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via Authelia `forward_auth` (`browser.home.stefancyliax.de`) |
-| Agent Browser (Playwright MCP / CDP) | ❌ None | ⏭️ Skip | — | Internal LAN APIs on `agent-tools-node` (`:8931` / `:9222`) for `agent-node` |
+| Agent Browser (Playwright MCP / CDP) | ❌ None | ⏭️ Skip | — | Internal to the `agent-tools-stack` Docker network (not published on the LAN); reached only through Executor |
 | Jellyfin | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Via the SSO plugin (`9p4/jellyfin-plugin-sso`), provider name `authelia`, `client_secret_post`, PKCE. Tick "Disable Pushed Authorization" in the plugin: it sends Basic auth to Authelia's PAR endpoint but posts the secret to the token endpoint, and an Authelia client allows only one method. Needs Scheme Override `https` behind Caddy. Native apps sign in via Quick Connect |
 | Frigate | ❌ None | 🔲 Planned | Reverse proxy | Needs auth proxy in front |
 | **Dedicated VMs / Nodes** | | | | |
