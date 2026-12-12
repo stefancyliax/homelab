@@ -230,6 +230,76 @@ services:
     volumes:
       - executor_data:/app/data
 
+  # Headed Chromium with Selkies web UI for the agents on agent-node. Runs real headed
+  # Chromium (avoids headless-browser blocks) with a persistent profile volume so logins
+  # survive restarts. Reach the UI at https://browser.home.stefancyliax.de (Authelia) to
+  # sign in or handle 2FA/verification manually.
+  # Chromium 136+ ignores --remote-debugging-port on the default profile directory, so
+  # --user-data-dir=/config/chrome-profile is required.
+  # chromium-cdp and playwright-mcp share this container's network namespace, so their
+  # host ports are published here.
+  chromium:
+    image: lscr.io/linuxserver/chromium:latest
+    container_name: chromium
+    restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
+    shm_size: "1gb"
+    ports:
+      - "3010:3000"  # Selkies web UI (plain HTTP; proxied by Caddy behind Authelia)
+      - "9222:9223"  # Direct LAN CDP via chromium-cdp (for Hermes browser.cdp_url / CLIs)
+      - "8931:8931"  # Playwright MCP Streamable HTTP at /mcp (for Claude, agy, Hermes)
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "Europe/Berlin"
+      TITLE: "Agent Browser"
+      CHROME_CLI: "--remote-debugging-port=9222 --user-data-dir=/config/chrome-profile --no-first-run --no-default-browser-check"
+    volumes:
+      - chromium_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9222/json/version > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  # Bridges Chromium's loopback-only CDP listener (127.0.0.1:9222) to 0.0.0.0:9223 inside
+  # chromium's network namespace so agent-node can reach CDP at http://10.1.23.12:9222.
+  chromium-cdp:
+    image: alpine/socat:latest
+    container_name: chromium-cdp
+    restart: unless-stopped
+    network_mode: "service:chromium"
+    command: ["TCP-LISTEN:9223,fork,reuseaddr", "TCP:127.0.0.1:9222"]
+    depends_on:
+      chromium:
+        condition: service_healthy
+
+  # Playwright MCP server (Streamable HTTP at http://10.1.23.12:8931/mcp, or
+  # http://chromium:8931/mcp from sibling containers like Executor). Shares chromium's
+  # network namespace so it talks to CDP on 127.0.0.1:9222 directly; --shared-browser-context
+  # lets all three agents share the same persistent browser session.
+  playwright-mcp:
+    image: mcr.microsoft.com/playwright/mcp:latest
+    container_name: playwright-mcp
+    init: true
+    restart: unless-stopped
+    network_mode: "service:chromium"
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8931"
+      - "--cdp-endpoint"
+      - "http://127.0.0.1:9222"
+      - "--shared-browser-context"
+      - "--allowed-hosts"
+      - "*"
+    depends_on:
+      chromium:
+        condition: service_healthy
+
 volumes:
   speaches_hf_cache:
   nocodb_data:
@@ -239,6 +309,7 @@ volumes:
   synapse_data:
   synapse_db:
   executor_data:
+  chromium_config:
 
 configs:
   # Synapse's public config. Inline because Hawser deploys only this file: relative bind mounts

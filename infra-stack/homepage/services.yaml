@@ -98,6 +98,10 @@
         href: https://executor.home.stefancyliax.de
         icon: mdi-connection
         description: MCP Gateway for AI Agents
+    - Agent Browser:
+        href: https://browser.home.stefancyliax.de
+        icon: google-chrome
+        description: Shared Headed Chromium for AI Agents
     - Hindsight:
         href: https://hindsight.home.stefancyliax.de
         icon: network
