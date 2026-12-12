@@ -97,7 +97,7 @@ Both hosts are listed in the `node_exporter` job in `scrape.yml` and show up in 
 
 The bare-metal `nuc` needs no manual setup: the node_exporter from `common.nix` sees its sensors directly. `nodes/nuc/configuration.nix` loads `drivetemp` for a SATA drive and installs `lm_sensors`. Intel NUCs often expose no fan to Linux; if `sensors` on the node lists none, the fan panel stays empty. The bare-metal `gpu-worker` also needs no setup: k10temp gives its CPU temperature and the NZXT Kraken X53 its coolant temperature and pump speed.
 
-The "Power draw" panel of the Host Hardware dashboard shows each host's draw at the wall, measured by its smart plug. Home Assistant writes the plug's power sensor to VictoriaMetrics through its InfluxDB integration (`W_value{entity_id="plug_vault_leistung"}`, currently `vault` and `gpu-worker`; see [home-assistant.md](home-assistant.md)). To add a host, put its sensor's entity ID (without the `sensor.` prefix) into the panel's queries.
+The "Power draw" panel of the Host Hardware dashboard shows each host's draw at the wall, measured by its smart plug. Home Assistant writes each plug's power sensor to VictoriaMetrics through its InfluxDB integration (`W_value{db="homeassistant", entity_id="..."}` for `vault`, `phil`, `nuc` and `gpu-worker`: `plug_vault_leistung`, `phil_leistung`, `nuc_leistung`, `lumi_lumi_plug_maeu01_leistung_2`; see [home-assistant.md](home-assistant.md)). To add another host, put its sensor's entity ID (without the `sensor.` prefix) into the panel's queries.
 
 ### 4. Provision Grafana
 

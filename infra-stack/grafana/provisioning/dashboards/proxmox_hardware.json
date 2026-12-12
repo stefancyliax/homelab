@@ -334,10 +334,32 @@
             "uid": "VictoriaMetrics"
           },
           "editorMode": "code",
+          "expr": "last_over_time(W_value{db=\"homeassistant\", entity_id=\"phil_leistung\"}[1h])",
+          "legendFormat": "phil",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "VictoriaMetrics"
+          },
+          "editorMode": "code",
+          "expr": "last_over_time(W_value{db=\"homeassistant\", entity_id=\"nuc_leistung\"}[1h])",
+          "legendFormat": "nuc",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "VictoriaMetrics"
+          },
+          "editorMode": "code",
           "expr": "last_over_time(W_value{db=\"homeassistant\", entity_id=\"lumi_lumi_plug_maeu01_leistung_2\"}[1h])",
           "legendFormat": "gpu-worker",
           "range": true,
-          "refId": "B"
+          "refId": "D"
         }
       ],
       "title": "Power draw",
