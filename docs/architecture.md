@@ -277,7 +277,7 @@ A shared **headed** Chromium instance for Claude Code, Antigravity (`agy`) and H
 | Part | Notes |
 |---|---|
 | Human UI | Selkies web UI on `10.1.23.12:3010`, exposed behind Caddy + Authelia at `https://browser.home.stefancyliax.de`. Open it to log in once, complete 2FA/verification, or watch an agent live |
-| Persistent profile | Stored in the `chromium_config` volume at `/config/chrome-profile` (`--user-data-dir` is required since Chromium 136+, otherwise `--remote-debugging-port` is ignored). Cookies and logins persist across restarts |
+| Persistent profile | Stored in the `chromium_config` volume at `/config/chrome-profile` (`--user-data-dir` is required since Chromium 136+, otherwise `--remote-debugging-port` is ignored). Fixed `hostname: chromium` keeps Chromium's `SingletonLock` tied to a stable hostname so container recreates unlock the profile automatically. Cookies and logins persist across restarts |
 | CDP & Playwright MCP (internal only) | Chromium's CDP (`127.0.0.1:9222`) and `playwright-mcp` (`:8931`) are **not** published on the LAN. `playwright-mcp` (`mcr.microsoft.com/playwright/mcp`) shares `chromium`'s network namespace, attaches to `http://127.0.0.1:9222` with `--shared-browser-context`, and serves Streamable HTTP only on the internal `agent-tools-stack` Docker network (`http://chromium:8931/mcp`) |
 | Agent access (via Executor) | Executor wraps `http://chromium:8931/mcp` as its `agent-browser` app, so Claude Code, Antigravity (`agy`), and Hermes authenticate through Executor (with tool call logging) rather than hitting an unauthenticated browser port on the LAN |
 
