@@ -12,6 +12,9 @@
 
   networking.hostName = "agent-node";
 
+  # Local timezone so daily notes, agent timestamps and cron schedules match local time
+  time.timeZone = "Europe/Berlin";
+
   # No doc outputs in the system profile. Headless VM, nobody reads them here, and the
   # python311 from modules/hermes.nix pulls python3.11-doc, which isn't in the binary cache
   # and whose Sphinx build fails on 26.05 (docutils 0.22).
