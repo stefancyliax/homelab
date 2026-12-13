@@ -141,6 +141,7 @@ Cluster-wide push notifications are handled by a self-hosted [ntfy](https://ntfy
 - **ZeroByte → ntfy:** ✅ Built-in ntfy notification provider, configured via the ZeroByte dashboard to publish to `homelab-backups`.
 - **GitHub Actions → ntfy:** ✅ `nixos-check.yml` sends failure notifications to `homelab-deployments` on CI build failures.
 - **btrfs scrub → ntfy:** ✅ `ExecStopPost` hook on the scrub service in `nodes/storage-node/configuration.nix`. Reports each monthly scrub of `/mnt/backup` to `homelab-alerts`: low priority when it passes, high when it finds errors, default when it was cancelled.
+- **Knowledgebase maintenance timers → ntfy:** ✅ `ExecStopPost` hook on `kb-*` services in `nodes/agent-node/configuration.nix`. Sends a high-priority alert to `homelab-alerts` when a scheduled `agy -p` run fails.
 - **Grafana → ntfy:** 🔲 Planned. Webhook contact point targeting `homelab-alerts`.
 - **Home Assistant → ntfy:** 🔲 Planned. Will likely use Telegram instead.
 

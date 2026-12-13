@@ -1,5 +1,48 @@
-{ config, pkgs, pkgs-claude, ... }:
+{ config, lib, pkgs, pkgs-claude, ... }:
 
+let
+  # Notify ntfy on failure of a scheduled knowledgebase agent run.
+  kbNotifyFailure = name: toString (pkgs.writeShellScript "kb-${name}-notify" ''
+    if [ "$SERVICE_RESULT" != success ]; then
+      ${pkgs.curl}/bin/curl -s --max-time 10 \
+        -H "Title: Knowledgebase job failed: ${name}" \
+        -H "Tags: x" \
+        -H "Priority: high" \
+        -d "${config.networking.hostName}: kb-${name}.service ended with $SERVICE_RESULT (exit $EXIT_STATUS). Check Grafana Loki or journalctl -u kb-${name}.service." \
+        http://10.1.23.184:2586/homelab-alerts || true
+    fi
+  '');
+
+  mkKbService = { name, description, prompt }: {
+    inherit description;
+    after = [ "network-online.target" "obsidian-sync.service" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "kay";
+      Group = "kay";
+      WorkingDirectory = "/home/kay/knowledgebase";
+      ExecStart = toString (pkgs.writeShellScript "kb-${name}" ''
+        export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
+        exec /home/kay/.local/bin/agy -p \
+          --project Knowledgebase \
+          --model gemini-4-hydrogen-medium \
+          --dangerously-skip-permissions \
+          --print-timeout 15m \
+          ${lib.escapeShellArg prompt}
+      '');
+      ExecStopPost = kbNotifyFailure name;
+    };
+  };
+
+  mkKbTimer = description: onCalendar: {
+    description = "Schedule for ${description}";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = onCalendar;
+    };
+  };
+in
 {
   imports = [
     ../../common.nix
@@ -85,6 +128,34 @@
       RestartSec = 30;
     };
   };
+
+  # ── Knowledgebase maintenance timers ────────────────────────────────────────────────
+  # Scheduled agy -p runs as kay in /home/kay/knowledgebase (requires the `Knowledgebase`
+  # project to be registered in agy and the skills in ~/knowledgebase/.agents/skills/).
+  # Output goes to journald -> Loki; failures alert ntfy (homelab-alerts).
+  systemd.services.kb-triage-daily-notes = mkKbService {
+    name = "triage-daily-notes";
+    description = "Knowledgebase: triage daily notes and sanitize inbox";
+    prompt = "Triage daily notes and after this run the sanitize inbox script";
+  };
+  systemd.timers.kb-triage-daily-notes =
+    mkKbTimer "Knowledgebase: triage daily notes" "*-*-* 02:00:00";
+
+  systemd.services.kb-enrich-my-inbox = mkKbService {
+    name = "enrich-my-inbox";
+    description = "Knowledgebase: enrich new inbox items";
+    prompt = "Enrich the new items in my inbox";
+  };
+  systemd.timers.kb-enrich-my-inbox =
+    mkKbTimer "Knowledgebase: enrich new inbox items" "*-*-* 03:00:00";
+
+  systemd.services.kb-vault-health-check = mkKbService {
+    name = "vault-health-check";
+    description = "Knowledgebase: weekly vault health check";
+    prompt = "Run vault health check";
+  };
+  systemd.timers.kb-vault-health-check =
+    mkKbTimer "Knowledgebase: weekly vault health check" "Sun *-*-* 06:00:00";
 
   # Garage S3 write key for the `artifacts` bucket: an AWS credentials file with a
   # [garage] profile, which is where the publish-s3 skill looks for it

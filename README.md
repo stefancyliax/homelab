@@ -177,6 +177,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [ ] Always-on Claude Remote Control (`claude remote-control`) declared as a service for `kay`.
     - [ ] Hermes on Matrix: `MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token and `MATRIX_ALLOWED_USERS` in `~/.hermes/.env`; STT through Speaches (`stt.provider: openai`, `stt.openai.base_url: http://10.1.23.12:8000/v1`, `stt.openai.model: deepdml/faster-whisper-large-v3-turbo-ct2` in `config.yaml`).
     - [x] Obsidian Sync: vault "Knowledgebase" at `/home/kay/knowledgebase`, kept current by the `obsidian-sync` service.
+    - [ ] Knowledgebase maintenance timers (`kb-triage-daily-notes` 02:00, `kb-enrich-my-inbox` 03:00, `kb-vault-health-check` Sun 06:00 via `agy -p` + `ntfy` on failure): declared in `nodes/agent-node/configuration.nix`; register `Knowledgebase` project in `agy`, test-run once, and disable the old Mac automations.
     - [ ] Repos under `/home/kay/repos`, with GitHub credentials for `kay`.
     - [ ] Connect all three agents to Hindsight on `agent-tools-node`.
     - [ ] Connect all three agents to the shared Agent Browser on `agent-tools-node` via Executor (`agent-browser`).
