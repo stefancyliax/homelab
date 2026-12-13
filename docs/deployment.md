@@ -62,8 +62,8 @@ Agenix is not installed globally — run it via `nix run` from the `NixOS/` dire
 ```bash
 cd NixOS
 
-# Create or edit a secret (opens $EDITOR, paste the secret value, save and exit)
-nix run github:ryantm/agenix -- -e secrets/<secret-name>.age
+# Create or edit a secret (agenix runs with `set -u`, so set EDITOR explicitly if unset)
+EDITOR=vim nix run github:ryantm/agenix -- -e secrets/<secret-name>.age
 
 # Re-key all secrets (needed after adding a new host key to secrets.nix)
 nix run github:ryantm/agenix -- -r
