@@ -24,12 +24,12 @@ let
       WorkingDirectory = "/home/kay/knowledgebase";
       ExecStart = toString (pkgs.writeShellScript "kb-${name}" ''
         export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
-        exec /home/kay/.local/bin/agy -p \
+        exec /home/kay/.local/bin/agy \
           --project Knowledgebase \
           --model gemini-4-hydrogen-medium \
           --dangerously-skip-permissions \
           --print-timeout 15m \
-          ${lib.escapeShellArg prompt}
+          -p ${lib.escapeShellArg prompt}
       '');
       ExecStopPost = kbNotifyFailure name;
     };
