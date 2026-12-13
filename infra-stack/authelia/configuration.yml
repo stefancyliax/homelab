@@ -182,3 +182,22 @@ identity_providers:
         redirect_uris:
           - https://jellyfin.home.stefancyliax.de/sso/OID/redirect/authelia
 
+      - client_id: zerobyte
+        client_name: ZeroByte
+        client_secret: '$pbkdf2-sha512$310000$/Jrmtu29V6dL/78sFCDksA$a/OE3TXR9usfT9rhLAhUQ7Vgmuco83F8w177ctRlgv7naPIJoh1aQRIqPE5z3y3nGd0ATPVbBzJScKUBikIihQ'
+        public: false
+        token_endpoint_auth_method: client_secret_basic
+        authorization_policy: one_factor
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        response_types:
+          - code
+        scopes:
+          - openid
+          - profile
+          - email
+          - groups
+        redirect_uris:
+          - https://zerobyte.home.stefancyliax.de/api/auth/sso/callback/authelia
+
