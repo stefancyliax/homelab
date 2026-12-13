@@ -42,6 +42,74 @@ let
       OnCalendar = onCalendar;
     };
   };
+
+  # Guarded by `pathExists` + `ConditionPathExists` so flake evaluation and Comin keep working
+  # until `NixOS/secrets/kb-backup-deploy-key.age` is created with `agenix -e`.
+  kbBackupKeySecret = ../../secrets/kb-backup-deploy-key.age;
+  hasKbBackupKey = builtins.pathExists kbBackupKeySecret;
+  kbBackupKeyPath =
+    if hasKbBackupKey then
+      config.age.secrets.kb-backup-deploy-key.path
+    else
+      "/run/agenix/kb-backup-deploy-key";
+
+  githubKnownHosts = pkgs.writeText "github-known-hosts" ''
+    github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+  '';
+
+  kbGitBackupScript = pkgs.writeShellScript "kb-git-backup" ''
+    set -euo pipefail
+
+    VAULT="/home/kay/knowledgebase"
+    STATE_DIR="/home/kay/.local/state/kb-git-backup"
+    REPO="$STATE_DIR/repo"
+    REMOTE="git@github.com:stefancyliax/knowledgebase.git"
+
+    # Guard against pushing an empty vault if obsidian-sync hasn't populated it yet
+    if [ ! -f "$VAULT/AGENTS.md" ]; then
+      echo "Vault check failed: $VAULT/AGENTS.md is missing; aborting backup." >&2
+      exit 1
+    fi
+
+    export GIT_SSH_COMMAND="${pkgs.openssh}/bin/ssh -i ${kbBackupKeyPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${githubKnownHosts}"
+    GIT="${pkgs.git}/bin/git"
+
+    ${pkgs.coreutils}/bin/mkdir -p "$STATE_DIR"
+    if [ ! -d "$REPO/.git" ]; then
+      "$GIT" clone --branch main "$REMOTE" "$REPO"
+    fi
+
+    "$GIT" -C "$REPO" fetch origin main
+    "$GIT" -C "$REPO" reset --hard origin/main
+    "$GIT" -C "$REPO" clean -fd
+
+    "$GIT" -C "$REPO" config user.name "stefancyliax (agent-node)"
+    "$GIT" -C "$REPO" config user.email "agent-node@home.stefancyliax.de"
+    "$GIT" -C "$REPO" config core.fileMode false
+
+    # Mirror vault content read-only into the backup clone while preserving dotfiles
+    # (.obsidian/, .gitignore, .agents/) that obsidian-sync does not replicate to agent-node.
+    ${pkgs.rsync}/bin/rsync -a --delete \
+      --exclude='.git/' \
+      --exclude='.obsidian/' \
+      --exclude='.agents/' \
+      --exclude='.claude/' \
+      --exclude='.gitignore' \
+      --exclude='.DS_Store' \
+      --exclude='__pycache__/' \
+      --exclude='*.py[cod]' \
+      "$VAULT/" "$REPO/"
+
+    "$GIT" -C "$REPO" add -A
+    if "$GIT" -C "$REPO" diff --cached --quiet; then
+      echo "No changes to back up."
+      exit 0
+    fi
+
+    TODAY="$(${pkgs.coreutils}/bin/date +%Y-%m-%d)"
+    "$GIT" -C "$REPO" commit -m "backup $TODAY"
+    "$GIT" -C "$REPO" push origin main
+  '';
 in
 {
   imports = [
@@ -158,13 +226,43 @@ in
   systemd.timers.kb-vault-health-check =
     mkKbTimer "Knowledgebase: weekly vault health check" "Sun *-*-* 06:00:00";
 
+  # ── Knowledgebase daily Git backup ──────────────────────────────────────────────────
+  # Replaces the Mac Obsidian Git plugin's daily push. Mirrors /home/kay/knowledgebase into a
+  # dedicated clone under ~/.local/state/kb-git-backup/repo (preserving .obsidian/ and
+  # .gitignore on GitHub) and pushes `backup YYYY-MM-DD` at 04:00, after the 02:00/03:00 jobs.
+  systemd.services.kb-git-backup = {
+    description = "Knowledgebase: daily Git backup to GitHub";
+    after = [ "network-online.target" "obsidian-sync.service" ];
+    wants = [ "network-online.target" ];
+    unitConfig.ConditionPathExists = kbBackupKeyPath;
+    serviceConfig = {
+      Type = "oneshot";
+      User = "kay";
+      Group = "kay";
+      WorkingDirectory = "/home/kay";
+      ExecStart = toString kbGitBackupScript;
+      ExecStopPost = kbNotifyFailure "git-backup";
+    };
+  };
+  systemd.timers.kb-git-backup =
+    mkKbTimer "Knowledgebase: daily Git backup" "*-*-* 04:00:00";
+
   # Garage S3 write key for the `artifacts` bucket: an AWS credentials file with a
   # [garage] profile, which is where the publish-s3 skill looks for it
-  age.secrets.garage-agent-node-key = {
-    file = ../../secrets/garage-agent-node-key.age;
-    path = "/home/kay/.aws/credentials";
-    owner = "kay";
-    group = "kay";
+  age.secrets = {
+    garage-agent-node-key = {
+      file = ../../secrets/garage-agent-node-key.age;
+      path = "/home/kay/.aws/credentials";
+      owner = "kay";
+      group = "kay";
+    };
+  } // lib.optionalAttrs hasKbBackupKey {
+    kb-backup-deploy-key = {
+      file = kbBackupKeySecret;
+      owner = "kay";
+      group = "kay";
+      mode = "0400";
+    };
   };
 
   # Agenix creates ~/.aws as root; hand it to kay.
