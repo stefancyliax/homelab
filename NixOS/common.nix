@@ -1,11 +1,11 @@
-{ config, lib, pkgs, ... }:
+{ config, pkgs, ... }:
 
 {
   # Networking
   networking.networkmanager.enable = true;
 
   # Time zone
-  time.timeZone = lib.mkDefault "UTC";
+  time.timeZone = "Europe/Berlin";
 
   # Internationalisation
   i18n.defaultLocale = "en_US.UTF-8";
