@@ -38,7 +38,7 @@ Some services run on dedicated VMs or specialized hardware — these are noted b
 | ~~[Kestra](https://kestra.io/)~~ | Docker Compose (`services-stack`) | ❌ Removed |
 | [Hindsight](https://github.com/vectorize-io/hindsight) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🚧 Deployed |
 | [Hindsight](https://github.com/vectorize-io/hindsight) (work instance) | Docker Compose (`work-tools-stack`, `work-tools-node` on `phil`) | 🚧 Deployed |
-| [Synapse](https://github.com/element-hq/synapse) (Matrix) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🔲 Planned |
+| [Synapse](https://github.com/element-hq/synapse) (Matrix) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
 | pilot | To be defined (`agent-tools-node`) | 🔲 Planned |
 | [Executor](https://executor.sh/) (MCP gateway) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🧪 Test |
 | Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | 🔲 Planned |

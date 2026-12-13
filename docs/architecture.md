@@ -201,7 +201,7 @@ The services the AI agents and workflows rely on, kept apart from the general ap
 | [NocoDB](https://nocodb.com/) | Docker Compose (`agent-tools-stack`), ✅ moved |
 | [Garage](https://garagehq.deuxfleurs.fr/) S3 (~100 GB, dev use) | Native NixOS service (`services.garage`, `modules/garage.nix`). Data on the SATA SSD passed through from `vault` (XFS, `/mnt/garage`), metadata on the VM disk |
 | Artifact hosting (Claude/Gemini HTML artifacts) | One Garage website bucket behind one Caddy route on `infra-node`; each artifact is a path, published by an S3 upload. No authentication |
-| [Synapse](https://github.com/element-hq/synapse) (Matrix homeserver) | 🔲 Docker Compose (`agent-tools-stack`), `synapse` + `synapse-db` (Postgres). Chat with Hermes from Element on the phone and laptop. See [Matrix homeserver](#matrix-homeserver) |
+| [Synapse](https://github.com/element-hq/synapse) (Matrix homeserver) | Docker Compose (`agent-tools-stack`), `synapse` + `synapse-db` (Postgres), ✅ running. Chat with Hermes and Antigravity (`agy`) from Element on the phone and laptop. See [Matrix homeserver](#matrix-homeserver) |
 | [Executor](https://executor.sh/) (MCP gateway) | 🧪 Docker Compose (`agent-tools-stack`), test. One MCP endpoint for the agents in front of the connected accounts and local services, at `https://executor.home.stefancyliax.de/org/<org>/mcp` (port 4400, own login, no Authelia, since the agents send a bearer token). Pinned beta image; all state, including the generated `encryption.key`, in the `executor_data` volume. `EXECUTOR_APPS_ALLOW_PRIVATE_FETCH=true` lets app code reach the LAN and Tailscale, for every app in the instance, so only self-written or reviewed apps get installed |
 | Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`), `chromium` + `playwright-mcp`. Shared headed Chromium with persistent profile (`chromium_config`), reached by the agents solely through Executor's `agent-browser` app (no CDP/MCP ports exposed on the LAN). See [Agent Browser](#agent-browser) |
 | pilot | To be defined |
@@ -230,15 +230,15 @@ The `garage` package follows nixpkgs, so minor updates arrive with a `flake.lock
 
 ##### Matrix homeserver
 
-A private Synapse for talking to Hermes in threads, with voice messages. `server_name` is `matrix.home.stefancyliax.de` (permanent; IDs look like `@stefan:matrix.home.stefancyliax.de`).
+A private Synapse for talking to Hermes and Antigravity (`agy`) in threads, with voice messages and media. `server_name` is `matrix.home.stefancyliax.de` (permanent; IDs look like `@stefan:matrix.home.stefancyliax.de`).
 
 | Part | Notes |
 |---|---|
-| Access | Clients (Element, Element X) over LAN/Tailscale through the Caddy route `matrix.home.stefancyliax.de` → `10.1.23.12:8008`. Hermes on `agent-node` connects directly to `http://10.1.23.12:8008`, so it keeps running while `phil` is down |
-| Lockdown | No federation (`federation_domain_whitelist: []`, client listener only), no registration; accounts are created with `register_new_matrix_user`. Rooms with Hermes stay unencrypted |
+| Access | Clients (Element, Element X) over LAN/Tailscale through the Caddy route `matrix.home.stefancyliax.de` → `10.1.23.12:8008`. Hermes and `agy-matrix-bridge` on `agent-node` connect directly to `http://10.1.23.12:8008`, so they keep running while `phil` is down |
+| Lockdown | No federation (`federation_domain_whitelist: []`, client listener only), no registration; accounts are created with `register_new_matrix_user`. Rooms with Hermes and `@agy` stay unencrypted |
 | Config | Public part inline in `agent-tools-stack/docker-compose.yml` (the `synapse_homeserver` config, mounted as `/config/homeserver.yaml`); Hawser deploys only the compose file, so stacks on remote nodes can't bind-mount files from the repo. `/data/secrets.yaml` in the `synapse_data` volume holds the `database:` block and `registration_shared_secret`, loaded as a second config file. Postgres password: `SYNAPSE_DB_PASSWORD` in the Dockhand stack env |
 | Push | ntfy on `infra-node` is the Matrix push gateway (UnifiedPush): the ntfy app on Android registers `https://ntfy.home.stefancyliax.de/_matrix/push/v1/notify`, and Element hands it to Synapse. `ip_range_whitelist` allows `10.1.23.184`, since Synapse blocks private addresses by default |
-| Voice | Hermes transcribes Element voice messages; STT through Speaches: `stt.provider: openai`, `stt.openai.base_url: http://10.1.23.12:8000/v1` and `stt.openai.model: deepdml/faster-whisper-large-v3-turbo-ct2` in `~/.hermes/config.yaml` (no key needed for a private IP; Speaches picks the model by name) |
+| Voice | Hermes and `agy-matrix-bridge` transcribe Element voice messages via Speaches (`http://10.1.23.12:8000/v1`, model `deepdml/faster-whisper-large-v3-turbo-ct2`, no key needed for a private IP). For Hermes, set `stt.provider: openai`, `stt.openai.base_url` and `stt.openai.model` in `~/.hermes/config.yaml` |
 
 One-time setup on `agent-tools-node`, before the first start (the image runs as UID 991):
 
@@ -266,6 +266,7 @@ docker run --rm -v agent-tools-stack_synapse_data:/data alpine chown -R 991:991 
 # 3. accounts
 docker exec -it synapse register_new_matrix_user -c /data/secrets.yaml -u stefan --admin http://localhost:8008
 docker exec -it synapse register_new_matrix_user -c /data/secrets.yaml -u hermes --no-admin http://localhost:8008
+docker exec -it synapse register_new_matrix_user -c /data/secrets.yaml -u agy --no-admin http://localhost:8008
 ```
 
 The volume name depends on the Compose project name Dockhand uses; check it with `docker volume ls`. Check push with `https://ntfy.home.stefancyliax.de/_matrix/push/v1/notify`, which should answer `{"unifiedpush":{"gateway":"matrix"}}`.
@@ -315,7 +316,7 @@ Home of the AI agents and the knowledge base; supersedes `hermes-node`. Nobody w
 | Agent | Reached through |
 |---|---|
 | Claude Code | Claude Remote Control (Claude app, claude.ai/code) |
-| Antigravity (`agy`) | Antigravity Remote Control |
+| Antigravity (`agy`) | Antigravity Remote Control, plus Matrix (`agy-matrix-bridge`, for voice/text/image/file capture into the knowledge base) |
 | Hermes | Its messaging gateway: Matrix, on the private [Synapse](#matrix-homeserver) on `agent-tools-node` (threads, voice messages) |
 | All three | The herdr desktop app, which connects to the node over SSH and brings its own backend (herdr-core) |
 
@@ -327,6 +328,7 @@ All three run as one shared user, `kay`, so they work on the same repo checkouts
 | Hermes | 🔲 Not in the NixOS config: installed upstream as `kay` (`scripts/install.sh`, into `/home/kay/.hermes`) and self-managing. The Nix package seals its Python venv, so plugins with their own Python dependencies (e.g. the Hindsight memory provider) could not be installed with `hermes plugins install`; the upstream install keeps that and `hermes update` working. Its uv-managed Python runs through nix-ld (`modules/hermes.nix`). The gateway runs as `kay`'s systemd user service (`hermes gateway install`), kept alive by linger. LLM provider: Nous Portal (`hermes auth add nous` once). Matrix login (`MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token, `MATRIX_ALLOWED_USERS`) goes into `~/.hermes/.env` |
 | Claude Code | From the `nixpkgs-claude` input, plus the dev tools from `modules/hermes.nix`. 🔲 Always-on Remote Control, after a one-time login as `kay` |
 | Antigravity (`agy`) | ✅ Not in the NixOS config: installed upstream as `kay` (`curl -fsSL https://antigravity.google/cli/install.sh \| bash`, into `/home/kay/.local/bin/agy`) so its built-in background auto-updater keeps it current without waiting on `nixpkgs-claude`. Runs through `nix-ld` (`modules/hermes.nix`), with `environment.localBinInPath = true`. Always-on Remote Control registered as `kay`'s systemd user service (`agy remote-control start --name agent-node`), kept alive by linger |
+| Matrix capture bridge (`agy-matrix-bridge`) | 🔲 Native NixOS service (`modules/agy-matrix-bridge.nix`, `bridge.py`), running as `kay` in `/home/kay/knowledgebase`. Connects directly to Synapse (`http://10.1.23.12:8008`) as `@agy:matrix.home.stefancyliax.de` (allowlisted to `@stefan:matrix.home.stefancyliax.de` in unencrypted rooms). Transcribes voice messages via Speaches (`http://10.1.23.12:8000/v1`), downloads images and files to `/home/kay/.local/state/agy-matrix-bridge/media` (passed via `--add-dir` and pruned after 24 h), and dispatches sequentially to `agy -p --project Knowledgebase --output-format json` using the vault's `capture-to-knowledgebase` skill (routing entries to today's daily note or the matching list under `60 Lists`). Thread and direct replies resume the corresponding `agy` session via `--conversation <id>`. Token from Agenix (`secrets/agy-matrix-token.age`); service stays skipped via `ConditionPathExists` until the secret is created; failures alert `ntfy` (`homelab-alerts`) |
 | Repos | Checked out under `/home/kay/repos` (e.g. `homelab`); Hermes' working directory. 🔲 GitHub credentials for `kay` |
 | Obsidian vault | Kept current via Obsidian Sync with the official headless client (replaces the Syncthing copy on `hermes-node`). `obsidian-headless` (`ob` CLI) from `nixpkgs-claude`; the `obsidian-sync` service runs `ob sync --continuous` as `kay` on `/home/kay/knowledgebase` (vault "Knowledgebase", both ways, no app settings) |
 | Memory | 🔲 All three agents connect to Hindsight on [`agent-tools-node`](#agent-tools-node-nixos-vm): Hermes through its Hindsight memory plugin, Claude Code and Antigravity presumably through MCP |

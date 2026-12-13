@@ -1,0 +1,1009 @@
+#!/usr/bin/env python3
+"""Matrix capture bridge for Antigravity (agy) on agent-node.
+
+Listens to an unencrypted Matrix room on the private Synapse homeserver,
+transcribes voice messages via Speaches, stages images/files locally, and
+dispatches each message sequentially to `agy -p` in the Obsidian vault.
+Replies in a Matrix thread (or direct replies) resume the corresponding `agy`
+conversation via `--conversation <id>`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import datetime as dt
+import html
+import json
+import logging
+import mimetypes
+import os
+import re
+import shutil
+import signal
+import sys
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+LOG = logging.getLogger("agy-matrix-bridge")
+
+SUPPORTED_MSGTYPES = frozenset({"m.text", "m.notice", "m.audio", "m.image", "m.file", "m.video"})
+MAX_TRACKED_THREADS = 500
+MAX_TRACKED_EVENTS = 2000
+MEDIA_MAX_AGE_SECONDS = 24 * 60 * 60
+
+
+@dataclasses.dataclass(frozen=True)
+class Config:
+    homeserver: str
+    access_token: str
+    allowed_user: str
+    speaches_url: str
+    speaches_model: str
+    agy_bin: str
+    agy_project: str
+    agy_model: str
+    agy_timeout: str
+    agy_subprocess_timeout: float
+    capture_skill: str
+    vault_dir: Path
+    state_dir: Path
+    media_dir: Path
+    ntfy_alert_url: str
+    hostname: str
+
+    @classmethod
+    def from_env(cls) -> Config:
+        access_token = os.environ.get("MATRIX_ACCESS_TOKEN", "").strip()
+        if not access_token:
+            raise RuntimeError("MATRIX_ACCESS_TOKEN is required")
+
+        allowed_user = os.environ.get("MATRIX_ALLOWED_USER", "").strip()
+        if not allowed_user:
+            raise RuntimeError("MATRIX_ALLOWED_USER is required")
+
+        state_dir = Path(os.environ.get("STATE_DIR", "/home/kay/.local/state/agy-matrix-bridge"))
+        media_dir = Path(os.environ.get("MEDIA_DIR", str(state_dir / "media")))
+        agy_timeout = os.environ.get("AGY_TIMEOUT", "5m")
+
+        return cls(
+            homeserver=os.environ.get("MATRIX_HOMESERVER", "http://10.1.23.12:8008").rstrip("/"),
+            access_token=access_token,
+            allowed_user=allowed_user,
+            speaches_url=os.environ.get(
+                "SPEACHES_URL", "http://10.1.23.12:8000/v1/audio/transcriptions"
+            ),
+            speaches_model=os.environ.get(
+                "SPEACHES_MODEL", "deepdml/faster-whisper-large-v3-turbo-ct2"
+            ),
+            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_project=os.environ.get("AGY_PROJECT", "Knowledgebase"),
+            agy_model=os.environ.get("AGY_MODEL", "gemini-4-hydrogen-medium"),
+            agy_timeout=agy_timeout,
+            agy_subprocess_timeout=parse_duration_seconds(agy_timeout, default=300.0) + 60.0,
+            capture_skill=os.environ.get("CAPTURE_SKILL", "capture-to-knowledgebase"),
+            vault_dir=Path(os.environ.get("VAULT_DIR", "/home/kay/knowledgebase")),
+            state_dir=state_dir,
+            media_dir=media_dir,
+            ntfy_alert_url=os.environ.get("NTFY_ALERT_URL", "").strip(),
+            hostname=os.uname().nodename,
+        )
+
+
+def parse_duration_seconds(value: str, default: float = 300.0) -> float:
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smh]?)\s*", value)
+    if not match:
+        return default
+    amount = float(match.group(1))
+    unit = match.group(2)
+    multiplier = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}[unit]
+    return amount * multiplier
+
+
+def parse_mxc_url(mxc_url: str) -> tuple[str, str]:
+    parsed = urllib.parse.urlparse(mxc_url)
+    if parsed.scheme != "mxc" or not parsed.netloc:
+        raise ValueError(f"Invalid mxc URL: {mxc_url!r}")
+    media_id = parsed.path.lstrip("/")
+    if not media_id or "/" in media_id or ".." in media_id:
+        raise ValueError(f"Invalid mxc media ID in {mxc_url!r}")
+    return parsed.netloc, media_id
+
+
+def sanitize_filename(raw_name: str, mimetype: str | None, fallback_stem: str = "attachment") -> str:
+    name = Path(raw_name.replace("\\", "/")).name.strip() if raw_name else ""
+    name = re.sub(r"[^\w.\- ()]", "_", name).strip(". ")
+    if not name:
+        name = fallback_stem
+    if "." not in name and mimetype:
+        ext = mimetypes.guess_extension(mimetype.split(";")[0].strip())
+        if ext == ".jpe":
+            ext = ".jpg"
+        elif ext == ".oga":
+            ext = ".ogg"
+        if ext:
+            name = f"{name}{ext}"
+    return name[:180]
+
+
+def strip_matrix_reply_fallback(body: str) -> str:
+    """Strip Matrix's legacy `> <@user> quote\\n\\n` prefix from reply bodies."""
+    if not body.startswith("> "):
+        return body
+    lines = body.splitlines()
+    idx = 0
+    while idx < len(lines) and lines[idx].startswith(">"):
+        idx += 1
+    while idx < len(lines) and lines[idx].strip() == "":
+        idx += 1
+    stripped = "\n".join(lines[idx:]).strip()
+    return stripped or body
+
+
+def extract_media_name_and_caption(content: dict[str, Any], default_stem: str) -> tuple[str, str]:
+    """Extract (safe_filename, optional_caption) from a Matrix media message.
+
+    Element / MSC1767 sets `filename` to the original filename and puts any user
+    caption in `body`. Without a caption, `body` itself is the filename.
+    """
+    info = content.get("info") if isinstance(content.get("info"), dict) else {}
+    mimetype = info.get("mimetype") if isinstance(info.get("mimetype"), str) else None
+    raw_filename = content.get("filename") if isinstance(content.get("filename"), str) else ""
+    raw_body = content.get("body") if isinstance(content.get("body"), str) else ""
+
+    if raw_filename:
+        caption = raw_body.strip() if raw_body.strip() and raw_body.strip() != raw_filename.strip() else ""
+        filename = sanitize_filename(raw_filename, mimetype, fallback_stem=default_stem)
+    else:
+        caption = ""
+        filename = sanitize_filename(raw_body, mimetype, fallback_stem=default_stem)
+
+    if caption and content.get("m.relates_to", {}).get("m.in_reply_to"):
+        caption = strip_matrix_reply_fallback(caption)
+    return filename, caption
+
+
+@dataclasses.dataclass
+class AgyResult:
+    response: str
+    conversation_id: str | None
+    status: str | None
+    raw_stdout: str
+
+
+def parse_agy_output(stdout: str) -> AgyResult:
+    """Parse `agy --output-format json` stdout defensively."""
+    text = stdout.strip()
+    if not text:
+        return AgyResult(response="", conversation_id=None, status=None, raw_stdout=stdout)
+
+    data: dict[str, Any] | None = None
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            data = parsed
+    except json.JSONDecodeError:
+        # Tolerate diagnostic lines printed before the final JSON object
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(line)
+                if isinstance(parsed, dict):
+                    data = parsed
+                    break
+            except json.JSONDecodeError:
+                continue
+
+    if data is None:
+        return AgyResult(response=text, conversation_id=None, status=None, raw_stdout=stdout)
+
+    conversation_id = (
+        data.get("conversation_id")
+        or data.get("conversationId")
+        or data.get("session_id")
+    )
+    if conversation_id is not None:
+        conversation_id = str(conversation_id).strip() or None
+
+    response = data.get("response")
+    if response is None:
+        response = data.get("result")
+    if response is None:
+        response = data.get("text")
+    if response is None:
+        response = ""
+    elif not isinstance(response, str):
+        response = json.dumps(response, ensure_ascii=False)
+
+    status = data.get("status")
+    status = str(status) if status is not None else None
+    return AgyResult(
+        response=response.strip(),
+        conversation_id=conversation_id,
+        status=status,
+        raw_stdout=stdout,
+    )
+
+
+class StateStore:
+    """Persists sync token, processed event IDs, and Matrix thread -> agy conversation mappings."""
+
+    def __init__(self, state_file: Path) -> None:
+        self.state_file = state_file
+        self.next_batch: str | None = None
+        self.threads: dict[str, dict[str, Any]] = {}
+        self.event_to_root: dict[str, str] = {}
+        self.processed_events: list[str] = []
+        self._processed_set: set[str] = set()
+        self.load()
+
+    def load(self) -> None:
+        if not self.state_file.exists():
+            return
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            LOG.warning("Failed to load state from %s (%s); starting fresh", self.state_file, exc)
+            return
+        self.next_batch = data.get("next_batch")
+        if isinstance(data.get("threads"), dict):
+            self.threads = data["threads"]
+        if isinstance(data.get("event_to_root"), dict):
+            self.event_to_root = data["event_to_root"]
+        if isinstance(data.get("processed_events"), list):
+            self.processed_events = [str(e) for e in data["processed_events"]][-MAX_TRACKED_EVENTS:]
+            self._processed_set = set(self.processed_events)
+
+    def save(self) -> None:
+        self._prune()
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "next_batch": self.next_batch,
+            "threads": self.threads,
+            "event_to_root": self.event_to_root,
+            "processed_events": self.processed_events,
+        }
+        tmp = self.state_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.state_file)
+
+    def _prune(self) -> None:
+        if len(self.threads) > MAX_TRACKED_THREADS:
+            ordered = sorted(
+                self.threads.items(),
+                key=lambda item: float(item[1].get("updated_at", 0.0)),
+                reverse=True,
+            )
+            self.threads = dict(ordered[:MAX_TRACKED_THREADS])
+        if len(self.event_to_root) > MAX_TRACKED_EVENTS:
+            keys = list(self.event_to_root.keys())[-MAX_TRACKED_EVENTS:]
+            self.event_to_root = {k: self.event_to_root[k] for k in keys}
+        if len(self.processed_events) > MAX_TRACKED_EVENTS:
+            self.processed_events = self.processed_events[-MAX_TRACKED_EVENTS:]
+            self._processed_set = set(self.processed_events)
+
+    def is_processed(self, event_id: str) -> bool:
+        return event_id in self._processed_set
+
+    def mark_processed(self, event_id: str) -> None:
+        if event_id not in self._processed_set:
+            self.processed_events.append(event_id)
+            self._processed_set.add(event_id)
+
+    def resolve_thread_root(self, room_id: str, event_id: str, content: dict[str, Any]) -> str:
+        relates = content.get("m.relates_to")
+        if isinstance(relates, dict):
+            if relates.get("rel_type") == "m.thread" and isinstance(relates.get("event_id"), str):
+                return relates["event_id"]
+            in_reply = relates.get("m.in_reply_to")
+            if isinstance(in_reply, dict) and isinstance(in_reply.get("event_id"), str):
+                parent_id = in_reply["event_id"]
+                return self.event_to_root.get(f"{room_id}:{parent_id}", parent_id)
+        return event_id
+
+    def get_conversation_id(self, room_id: str, thread_root: str) -> str | None:
+        entry = self.threads.get(f"{room_id}:{thread_root}")
+        if isinstance(entry, dict) and isinstance(entry.get("conversation_id"), str):
+            return entry["conversation_id"]
+        return None
+
+    def record_thread(
+        self,
+        room_id: str,
+        thread_root: str,
+        event_ids: list[str],
+        conversation_id: str | None,
+    ) -> None:
+        for ev_id in event_ids:
+            if ev_id:
+                self.event_to_root[f"{room_id}:{ev_id}"] = thread_root
+        if conversation_id:
+            self.threads[f"{room_id}:{thread_root}"] = {
+                "conversation_id": conversation_id,
+                "updated_at": time.time(),
+            }
+
+
+def build_prompt(
+    *,
+    capture_skill: str,
+    is_followup: bool,
+    timestamp_iso: str,
+    msg_kind: str,
+    text: str,
+    transcript: str | None = None,
+    attachment_path: Path | None = None,
+    attachment_name: str | None = None,
+    attachment_mime: str | None = None,
+    attachment_size: int | None = None,
+) -> str:
+    lines: list[str] = []
+    if is_followup:
+        lines.append(f"Follow-up message from Matrix ({msg_kind}, {timestamp_iso}):")
+    else:
+        lines.append(
+            f"Use the `{capture_skill}` skill to capture this incoming Matrix message into "
+            "the knowledgebase — either in today's daily note or as an entry in the matching "
+            'list under `"60 Lists"` (inspecting whichever lists currently exist there).'
+        )
+        lines.append("")
+        lines.append(f"- Timestamp: {timestamp_iso}")
+        lines.append(f"- Source: Matrix ({msg_kind})")
+
+    if transcript is not None:
+        lines.append("")
+        lines.append("Transcribed voice message:")
+        lines.append(transcript)
+    elif text:
+        lines.append("")
+        label = "Caption / note:" if attachment_path is not None else "Message:"
+        lines.append(label)
+        lines.append(text)
+
+    if attachment_path is not None:
+        lines.append("")
+        lines.append("Attached file (staged locally):")
+        lines.append(f"- Local path: {attachment_path}")
+        if attachment_name:
+            lines.append(f"- Original filename: {attachment_name}")
+        if attachment_mime:
+            lines.append(f"- MIME type: {attachment_mime}")
+        if attachment_size is not None:
+            lines.append(f"- Size: {attachment_size} bytes")
+        if not is_followup:
+            lines.append(
+                "Copy or move this file into the knowledgebase and embed or link it in the "
+                "target daily note or list entry."
+            )
+
+    lines.append("")
+    lines.append(
+        "Keep your final reply concise (1-3 sentences) confirming what you saved or updated, "
+        "formatted cleanly for a Matrix chat message."
+    )
+    return "\n".join(lines)
+
+
+def format_matrix_reply(agy_response: str, transcript: str | None = None) -> tuple[str, str]:
+    """Return (plain_body, html_body) for a Matrix reply."""
+    summary = agy_response.strip() or "Captured."
+    if transcript is not None:
+        plain = f'🎤 "{transcript}"\n\n{summary}'
+        formatted = (
+            f"<blockquote>🎤 {html.escape(transcript)}</blockquote>"
+            f"<p>{html.escape(summary).replace(chr(10), '<br>')}</p>"
+        )
+        return plain, formatted
+    plain = summary
+    formatted = f"<p>{html.escape(summary).replace(chr(10), '<br>')}</p>"
+    return plain, formatted
+
+
+@dataclasses.dataclass
+class QueuedEvent:
+    room_id: str
+    event: dict[str, Any]
+    batch_token: str
+    is_last_in_batch: bool = True
+    pending_reaction_id: str | None = None
+
+
+class MatrixBridge:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.state = StateStore(config.state_dir / "state.json")
+        self.bot_user_id: str = ""
+        self.queue: asyncio.Queue[QueuedEvent] = asyncio.Queue()
+        self.warned_encrypted_rooms: set[str] = set()
+        self.enqueued_events: set[str] = set()
+        self._in_flight: int = 0
+        self.stop_event = asyncio.Event()
+        self.http = httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {config.access_token}"},
+            timeout=httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0),
+        )
+        self.plain_http = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=180.0, write=60.0, pool=10.0),
+        )
+
+    async def close(self) -> None:
+        await self.http.aclose()
+        await self.plain_http.aclose()
+
+    def _url(self, path: str) -> str:
+        return f"{self.config.homeserver}{path}"
+
+    async def whoami(self) -> str:
+        resp = await self.http.get(self._url("/_matrix/client/v3/account/whoami"))
+        resp.raise_for_status()
+        user_id = resp.json()["user_id"]
+        LOG.info("Authenticated as %s on %s", user_id, self.config.homeserver)
+        return user_id
+
+    async def join_room(self, room_id: str) -> None:
+        encoded = urllib.parse.quote(room_id, safe="")
+        resp = await self.http.post(self._url(f"/_matrix/client/v3/join/{encoded}"), json={})
+        resp.raise_for_status()
+        LOG.info("Joined room %s", room_id)
+
+    async def send_read_receipt(self, room_id: str, event_id: str) -> None:
+        r_enc = urllib.parse.quote(room_id, safe="")
+        e_enc = urllib.parse.quote(event_id, safe="")
+        try:
+            await self.http.post(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/receipt/m.read/{e_enc}"),
+                json={},
+            )
+        except Exception as exc:
+            LOG.debug("Read receipt failed for %s: %s", event_id, exc)
+
+    async def set_typing(self, room_id: str, typing: bool, timeout_ms: int = 120_000) -> None:
+        r_enc = urllib.parse.quote(room_id, safe="")
+        u_enc = urllib.parse.quote(self.bot_user_id, safe="")
+        payload: dict[str, Any] = {"typing": typing}
+        if typing:
+            payload["timeout"] = timeout_ms
+        try:
+            await self.http.put(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/typing/{u_enc}"),
+                json=payload,
+            )
+        except Exception as exc:
+            LOG.debug("Typing indicator failed in %s: %s", room_id, exc)
+
+    async def send_reaction(self, room_id: str, event_id: str, key: str) -> str | None:
+        r_enc = urllib.parse.quote(room_id, safe="")
+        txn_id = uuid.uuid4().hex
+        payload = {
+            "m.relates_to": {
+                "rel_type": "m.annotation",
+                "event_id": event_id,
+                "key": key,
+            }
+        }
+        try:
+            resp = await self.http.put(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/send/m.reaction/{txn_id}"),
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json().get("event_id")
+        except Exception as exc:
+            LOG.debug("Reaction %s failed on %s: %s", key, event_id, exc)
+            return None
+
+    async def redact_event(self, room_id: str, event_id: str) -> None:
+        r_enc = urllib.parse.quote(room_id, safe="")
+        e_enc = urllib.parse.quote(event_id, safe="")
+        txn_id = uuid.uuid4().hex
+        try:
+            await self.http.put(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/redact/{e_enc}/{txn_id}"),
+                json={"reason": "done"},
+            )
+        except Exception as exc:
+            LOG.debug("Redact failed for %s: %s", event_id, exc)
+
+    async def send_thread_reply(
+        self,
+        room_id: str,
+        thread_root: str,
+        reply_to: str,
+        plain_body: str,
+        html_body: str | None = None,
+    ) -> str | None:
+        r_enc = urllib.parse.quote(room_id, safe="")
+        txn_id = uuid.uuid4().hex
+        payload: dict[str, Any] = {
+            "msgtype": "m.text",
+            "body": plain_body,
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": thread_root,
+                "is_falling_back": True,
+                "m.in_reply_to": {"event_id": reply_to},
+            },
+        }
+        if html_body:
+            payload["format"] = "org.matrix.custom.html"
+            payload["formatted_body"] = html_body
+        resp = await self.http.put(
+            self._url(f"/_matrix/client/v3/rooms/{r_enc}/send/m.room.message/{txn_id}"),
+            json=payload,
+        )
+        resp.raise_for_status()
+        return resp.json().get("event_id")
+
+    async def send_notice(self, room_id: str, body: str) -> None:
+        r_enc = urllib.parse.quote(room_id, safe="")
+        txn_id = uuid.uuid4().hex
+        try:
+            await self.http.put(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/send/m.room.message/{txn_id}"),
+                json={"msgtype": "m.notice", "body": body},
+            )
+        except Exception as exc:
+            LOG.warning("Failed to send notice to %s: %s", room_id, exc)
+
+    async def download_mxc(self, mxc_url: str) -> bytes:
+        server, media_id = parse_mxc_url(mxc_url)
+        s_enc = urllib.parse.quote(server, safe="")
+        m_enc = urllib.parse.quote(media_id, safe="")
+        # Synapse 1.111+ uses authenticated media under /_matrix/client/v1/media/download
+        resp = await self.http.get(
+            self._url(f"/_matrix/client/v1/media/download/{s_enc}/{m_enc}"),
+            follow_redirects=True,
+        )
+        if resp.status_code == 404:
+            resp = await self.http.get(
+                self._url(f"/_matrix/media/v3/download/{s_enc}/{m_enc}"),
+                follow_redirects=True,
+            )
+        resp.raise_for_status()
+        return resp.content
+
+    async def transcribe_audio(self, audio_bytes: bytes, filename: str, mimetype: str) -> str:
+        resp = await self.plain_http.post(
+            self.config.speaches_url,
+            files={"file": (filename, audio_bytes, mimetype)},
+            data={"model": self.config.speaches_model},
+        )
+        resp.raise_for_status()
+        ctype = resp.headers.get("content-type", "")
+        if "json" in ctype:
+            return str(resp.json().get("text", "")).strip()
+        return resp.text.strip()
+
+    async def alert_ntfy(self, title: str, message: str) -> None:
+        if not self.config.ntfy_alert_url:
+            return
+        try:
+            await self.plain_http.post(
+                self.config.ntfy_alert_url,
+                headers={"Title": title, "Tags": "x", "Priority": "high"},
+                content=f"{self.config.hostname}: {message}".encode("utf-8"),
+                timeout=10.0,
+            )
+        except Exception as exc:
+            LOG.warning("Failed to send ntfy alert: %s", exc)
+
+    def prune_old_media(self) -> None:
+        if not self.config.media_dir.exists():
+            return
+        cutoff = time.time() - MEDIA_MAX_AGE_SECONDS
+        for child in self.config.media_dir.iterdir():
+            try:
+                if child.stat().st_mtime < cutoff:
+                    if child.is_dir():
+                        shutil.rmtree(child, ignore_errors=True)
+                    else:
+                        child.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+    def stage_media(self, event_id: str, filename: str, data: bytes) -> Path:
+        safe_event = re.sub(r"[^\w\-]", "_", event_id).strip("_")[:64] or uuid.uuid4().hex
+        event_dir = self.config.media_dir / safe_event
+        event_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.config.media_dir, 0o700)
+        os.chmod(event_dir, 0o700)
+        dest = event_dir / filename
+        dest.write_bytes(data)
+        os.chmod(dest, 0o600)
+        return dest
+
+    async def run_agy(self, prompt: str, conversation_id: str | None) -> AgyResult:
+        self.config.media_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            self.config.agy_bin,
+            "--project",
+            self.config.agy_project,
+            "--model",
+            self.config.agy_model,
+            "--dangerously-skip-permissions",
+            "--print-timeout",
+            self.config.agy_timeout,
+            "--output-format",
+            "json",
+            "--add-dir",
+            str(self.config.media_dir),
+        ]
+        if conversation_id:
+            cmd.extend(["--conversation", conversation_id])
+        cmd.extend(["-p", prompt])
+
+        env = os.environ.copy()
+        env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+
+        LOG.info(
+            "Running agy (project=%s, model=%s, resume=%s)",
+            self.config.agy_project,
+            self.config.agy_model,
+            conversation_id or "new",
+        )
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(self.config.vault_dir),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(
+                proc.communicate(), timeout=self.config.agy_subprocess_timeout
+            )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise RuntimeError(f"agy timed out after {self.config.agy_timeout}")
+
+        stdout = stdout_b.decode("utf-8", errors="replace")
+        stderr = stderr_b.decode("utf-8", errors="replace").strip()
+
+        if proc.returncode != 0:
+            detail = stderr or stdout.strip() or f"exit code {proc.returncode}"
+            raise RuntimeError(f"agy exited with {proc.returncode}: {detail[:500]}")
+
+        result = parse_agy_output(stdout)
+        if result.status and result.status.upper() not in {"SUCCESS", "OK", "COMPLETED"}:
+            raise RuntimeError(f"agy returned status {result.status}: {result.response[:500]}")
+        return result
+
+    async def process_event(self, item: QueuedEvent) -> None:
+        room_id = item.room_id
+        event = item.event
+        event_id = str(event.get("event_id", ""))
+        content = event.get("content", {})
+        msgtype = str(content.get("msgtype", ""))
+
+        thread_root = self.state.resolve_thread_root(room_id, event_id, content)
+        existing_conv_id = self.state.get_conversation_id(room_id, thread_root)
+
+        origin_ts = event.get("origin_server_ts")
+        if isinstance(origin_ts, (int, float)):
+            timestamp = dt.datetime.fromtimestamp(origin_ts / 1000.0).astimezone()
+        else:
+            timestamp = dt.datetime.now().astimezone()
+        timestamp_iso = timestamp.isoformat(timespec="seconds")
+
+        await self.set_typing(room_id, True)
+        try:
+            transcript: str | None = None
+            text = ""
+            attachment_path: Path | None = None
+            attachment_name: str | None = None
+            attachment_mime: str | None = None
+            attachment_size: int | None = None
+            msg_kind = msgtype.removeprefix("m.")
+
+            if msgtype in ("m.text", "m.notice"):
+                raw_body = str(content.get("body", "")).strip()
+                if content.get("m.relates_to", {}).get("m.in_reply_to"):
+                    raw_body = strip_matrix_reply_fallback(raw_body)
+                if not raw_body:
+                    return
+                text = raw_body
+                msg_kind = "text"
+
+            elif msgtype == "m.audio":
+                mxc_url = content.get("url")
+                if not isinstance(mxc_url, str) or not mxc_url:
+                    raise RuntimeError("Voice message is missing media URL (encrypted attachment?)")
+                info = content.get("info") if isinstance(content.get("info"), dict) else {}
+                mimetype = str(info.get("mimetype") or "audio/ogg")
+                filename, _ = extract_media_name_and_caption(content, default_stem="voice")
+                LOG.info("Downloading voice message %s (%s)", event_id, filename)
+                audio_bytes = await self.download_mxc(mxc_url)
+                LOG.info("Transcribing %d bytes via Speaches", len(audio_bytes))
+                transcript = await self.transcribe_audio(audio_bytes, filename, mimetype)
+                if not transcript:
+                    await self.send_thread_reply(
+                        room_id,
+                        thread_root,
+                        event_id,
+                        "I couldn't detect any speech in that voice message.",
+                    )
+                    await self.send_reaction(room_id, event_id, "❌")
+                    return
+                msg_kind = "voice"
+
+            elif msgtype in ("m.image", "m.file", "m.video"):
+                mxc_url = content.get("url")
+                if not isinstance(mxc_url, str) or not mxc_url:
+                    raise RuntimeError(f"{msg_kind} message is missing media URL (encrypted attachment?)")
+                info = content.get("info") if isinstance(content.get("info"), dict) else {}
+                attachment_mime = str(info.get("mimetype") or "application/octet-stream")
+                attachment_name, caption = extract_media_name_and_caption(
+                    content, default_stem=msg_kind
+                )
+                LOG.info("Downloading %s %s (%s)", msg_kind, event_id, attachment_name)
+                media_bytes = await self.download_mxc(mxc_url)
+                attachment_size = len(media_bytes)
+                attachment_path = self.stage_media(event_id, attachment_name, media_bytes)
+                text = caption
+
+            else:
+                return
+
+            prompt = build_prompt(
+                capture_skill=self.config.capture_skill,
+                is_followup=existing_conv_id is not None,
+                timestamp_iso=timestamp_iso,
+                msg_kind=msg_kind,
+                text=text,
+                transcript=transcript,
+                attachment_path=attachment_path,
+                attachment_name=attachment_name,
+                attachment_mime=attachment_mime,
+                attachment_size=attachment_size,
+            )
+
+            try:
+                result = await self.run_agy(prompt, existing_conv_id)
+            except RuntimeError as exc:
+                if existing_conv_id is not None:
+                    LOG.warning(
+                        "Resuming conversation %s failed (%s); retrying in a fresh session",
+                        existing_conv_id,
+                        exc,
+                    )
+                    fresh_prompt = build_prompt(
+                        capture_skill=self.config.capture_skill,
+                        is_followup=False,
+                        timestamp_iso=timestamp_iso,
+                        msg_kind=msg_kind,
+                        text=text,
+                        transcript=transcript,
+                        attachment_path=attachment_path,
+                        attachment_name=attachment_name,
+                        attachment_mime=attachment_mime,
+                        attachment_size=attachment_size,
+                    )
+                    result = await self.run_agy(fresh_prompt, None)
+                else:
+                    raise
+
+            plain_reply, html_reply = format_matrix_reply(result.response, transcript=transcript)
+            reply_event_id = await self.send_thread_reply(
+                room_id, thread_root, event_id, plain_reply, html_reply
+            )
+            conv_id = result.conversation_id or existing_conv_id
+            self.state.record_thread(
+                room_id,
+                thread_root,
+                [event_id, reply_event_id] if reply_event_id else [event_id],
+                conv_id,
+            )
+            await self.send_reaction(room_id, event_id, "✅")
+            LOG.info("Processed %s (thread=%s, conv=%s)", event_id, thread_root, conv_id)
+
+        except Exception as exc:
+            LOG.exception("Failed to process event %s", event_id)
+            await self.send_reaction(room_id, event_id, "❌")
+            try:
+                await self.send_thread_reply(
+                    room_id,
+                    thread_root,
+                    event_id,
+                    f"Failed to process message: {exc}",
+                )
+            except Exception:
+                LOG.exception("Failed to send error reply to Matrix")
+            await self.alert_ntfy("agy-matrix-bridge failed", f"Event {event_id}: {exc}")
+
+        finally:
+            await self.set_typing(room_id, False)
+            if item.pending_reaction_id:
+                await self.redact_event(room_id, item.pending_reaction_id)
+            self.state.mark_processed(event_id)
+            if item.is_last_in_batch:
+                self.state.next_batch = item.batch_token
+            self.state.save()
+            self.enqueued_events.discard(event_id)
+            self._in_flight = max(0, self._in_flight - 1)
+
+    async def worker_loop(self) -> None:
+        last_prune = time.time()
+        while not self.stop_event.is_set():
+            try:
+                item = await asyncio.wait_for(self.queue.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                if time.time() - last_prune > 3600:
+                    self.prune_old_media()
+                    last_prune = time.time()
+                continue
+            try:
+                await self.process_event(item)
+            finally:
+                self.queue.task_done()
+
+    async def handle_invites(self, invites: dict[str, Any]) -> None:
+        for room_id, room_data in invites.items():
+            events = room_data.get("invite_state", {}).get("events", [])
+            invited_by_allowed = any(
+                ev.get("sender") == self.config.allowed_user for ev in events
+            )
+            if invited_by_allowed:
+                try:
+                    await self.join_room(room_id)
+                except Exception as exc:
+                    LOG.warning("Failed to join invited room %s: %s", room_id, exc)
+            else:
+                LOG.warning("Ignoring invite to %s from non-allowlisted user", room_id)
+
+    async def initial_sync_if_needed(self) -> None:
+        if self.state.next_batch:
+            LOG.info("Resuming sync from saved batch token")
+            return
+        LOG.info("No saved sync token; performing initial sync to skip historical backlog")
+        resp = await self.http.get(
+            self._url("/_matrix/client/v3/sync"),
+            params={"timeout": "0"},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        await self.handle_invites(data.get("rooms", {}).get("invite", {}))
+        self.state.next_batch = data["next_batch"]
+        self.state.save()
+        LOG.info("Initial sync complete")
+
+    async def sync_loop(self) -> None:
+        backoff = 2.0
+        while not self.stop_event.is_set():
+            try:
+                if not self.bot_user_id:
+                    self.bot_user_id = await self.whoami()
+                await self.initial_sync_if_needed()
+                break
+            except Exception as exc:
+                LOG.warning("Startup handshake failed (%s); retrying in %.0fs", exc, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+
+        memory_since = self.state.next_batch
+        backoff = 2.0
+
+        while not self.stop_event.is_set():
+            try:
+                params = {"timeout": "30000"}
+                if memory_since:
+                    params["since"] = memory_since
+                resp = await self.http.get(self._url("/_matrix/client/v3/sync"), params=params)
+                resp.raise_for_status()
+                data = resp.json()
+                backoff = 2.0
+
+                next_batch = data.get("next_batch")
+                if not next_batch:
+                    continue
+
+                await self.handle_invites(data.get("rooms", {}).get("invite", {}))
+
+                batch_events: list[tuple[str, dict[str, Any]]] = []
+                for room_id, room_data in data.get("rooms", {}).get("join", {}).items():
+                    events = room_data.get("timeline", {}).get("events", [])
+                    for ev in events:
+                        sender = ev.get("sender")
+                        if sender == self.bot_user_id or sender != self.config.allowed_user:
+                            continue
+
+                        ev_id = str(ev.get("event_id", ""))
+                        if not ev_id or self.state.is_processed(ev_id) or ev_id in self.enqueued_events:
+                            continue
+
+                        ev_type = ev.get("type")
+                        if ev_type == "m.room.encrypted":
+                            if room_id not in self.warned_encrypted_rooms:
+                                self.warned_encrypted_rooms.add(room_id)
+                                LOG.warning("Received encrypted event in %s; notifying user", room_id)
+                                await self.send_notice(
+                                    room_id,
+                                    "This room is encrypted, so I cannot read messages here. "
+                                    "Please create an unencrypted room and invite me.",
+                                )
+                            continue
+
+                        if ev_type != "m.room.message":
+                            continue
+
+                        msgtype = ev.get("content", {}).get("msgtype")
+                        if msgtype not in SUPPORTED_MSGTYPES:
+                            continue
+
+                        batch_events.append((room_id, ev))
+
+                for idx, (room_id, ev) in enumerate(batch_events):
+                    ev_id = str(ev["event_id"])
+                    self.enqueued_events.add(ev_id)
+                    self._in_flight += 1
+                    await self.send_read_receipt(room_id, ev_id)
+                    pending_id = await self.send_reaction(room_id, ev_id, "⏳")
+                    await self.queue.put(
+                        QueuedEvent(
+                            room_id=room_id,
+                            event=ev,
+                            batch_token=next_batch,
+                            is_last_in_batch=(idx == len(batch_events) - 1),
+                            pending_reaction_id=pending_id,
+                        )
+                    )
+
+                memory_since = next_batch
+                if not batch_events and self._in_flight == 0:
+                    self.state.next_batch = next_batch
+                    self.state.save()
+
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOG.warning("Sync error (%s); retrying in %.0fs", exc, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2.0, 30.0)
+
+    async def run(self) -> None:
+        self.config.state_dir.mkdir(parents=True, exist_ok=True)
+        self.config.media_dir.mkdir(parents=True, exist_ok=True)
+        self.prune_old_media()
+
+        worker = asyncio.create_task(self.worker_loop(), name="agy-worker")
+        syncer = asyncio.create_task(self.sync_loop(), name="matrix-sync")
+        try:
+            await self.stop_event.wait()
+        finally:
+            syncer.cancel()
+            worker.cancel()
+            await asyncio.gather(syncer, worker, return_exceptions=True)
+            await self.close()
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+    config = Config.from_env()
+    bridge = MatrixBridge(config)
+
+    async def _run() -> None:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, bridge.stop_event.set)
+        await bridge.run()
+
+    asyncio.run(_run())
+
+
+if __name__ == "__main__":
+    main()

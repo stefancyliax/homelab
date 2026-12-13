@@ -178,17 +178,18 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [ ] Hermes on Matrix: `MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token and `MATRIX_ALLOWED_USERS` in `~/.hermes/.env`; STT through Speaches (`stt.provider: openai`, `stt.openai.base_url: http://10.1.23.12:8000/v1`, `stt.openai.model: deepdml/faster-whisper-large-v3-turbo-ct2` in `config.yaml`).
     - [x] Obsidian Sync: vault "Knowledgebase" at `/home/kay/knowledgebase`, kept current by the `obsidian-sync` service.
     - [ ] Knowledgebase maintenance timers (`kb-triage-daily-notes` 02:00, `kb-enrich-my-inbox` 03:00, `kb-vault-health-check` Sun 06:00 via `agy -p` + `ntfy` on failure): declared in `nodes/agent-node/configuration.nix`; register `Knowledgebase` project in `agy`, test-run once, and disable the old Mac automations.
+    - [ ] Matrix capture bridge (`agy-matrix-bridge`): NixOS module (`modules/agy-matrix-bridge.nix`) and Python daemon (`bridge.py`) added for voice (Speaches), text/links, images/files, and thread session resumption via `agy --conversation`. Remaining: create `@agy` user on Synapse and mint its access token, encrypt `MATRIX_ACCESS_TOKEN=...` into `NixOS/secrets/agy-matrix-token.age`, add the `capture-to-knowledgebase` skill (daily notes + dynamic lists in `60 Lists`) to the Knowledgebase vault, and invite `@agy:matrix.home.stefancyliax.de` to an unencrypted Matrix room.
     - [ ] Repos under `/home/kay/repos`, with GitHub credentials for `kay`.
     - [ ] Connect all three agents to Hindsight on `agent-tools-node`.
     - [ ] Connect all three agents to the shared Agent Browser on `agent-tools-node` via Executor (`agent-browser`).
     - [ ] Connect the herdr desktop app to the node as `kay`.
     - [ ] Move Hermes state (sessions, skills, memory) over from `hermes-node`.
     - [ ] Clean up after the move to `kay`: the old `hermes` user and `/var/lib/hermes`, and `stefan`'s `~/.aws`.
-- [ ] **Matrix homeserver:** Private Synapse (`server_name` `matrix.home.stefancyliax.de`) in the `agent-tools-stack` for chatting with Hermes in threads, push through ntfy (UnifiedPush). See [architecture.md](docs/architecture.md#matrix-homeserver).
+- [x] **Matrix homeserver:** Private Synapse (`server_name` `matrix.home.stefancyliax.de`) in the `agent-tools-stack` for chatting with Hermes and Antigravity (`agy`) in threads, push through ntfy (UnifiedPush). See [architecture.md](docs/architecture.md#matrix-homeserver).
     - [x] In the repo: `synapse` + `synapse-db` in the stack with `homeserver.yaml` as an inline Compose config, Caddy route, ntfy `base-url` on HTTPS, Homepage tile.
-    - [ ] `SYNAPSE_DB_PASSWORD` in the Dockhand stack env; `secrets.yaml` and signing key in the volume; accounts `stefan` and `hermes`.
-    - [ ] Restart ntfy for the new `base-url`; check the Matrix gateway endpoint.
-    - [ ] Phone: ntfy app on `ntfy.home.stefancyliax.de`, Element X (or Element) with ntfy as UnifiedPush distributor; check threads, push with the app closed, and a voice message.
+    - [x] `SYNAPSE_DB_PASSWORD` in the Dockhand stack env; `secrets.yaml` and signing key in the volume; accounts `stefan` and `hermes` (the `@agy` account is tracked under `agy-matrix-bridge` above).
+    - [x] Restart ntfy for the new `base-url`; check the Matrix gateway endpoint.
+    - [x] Phone: ntfy app on `ntfy.home.stefancyliax.de`, Element X (or Element) with ntfy as UnifiedPush distributor; check threads, push with the app closed, and a voice message.
 - [ ] **Retire `hermes-node`:** After migrating to `agent-node`, remove the node from the flake, its Syncthing route in Caddy and its scrape targets.
 - [ ] **`nuc`:** Bare-metal NixOS node for development (i3-8109U, 16 GB), scaffolded in the flake (`nodes/nuc/`) with Comin. Install NixOS, swap in the generated `hardware-configuration.nix`, add its host key to `secrets.nix` for the Comin PAT and bootstrap it. Runs on Ethernet only. See [deployment.md](docs/deployment.md#provisioning-the-nuc).
 - [ ] **Observability & ingress for new guests:** Scrape targets, Homepage entries and Caddy routes for `vault` and every new node.

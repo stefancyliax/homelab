@@ -1,2 +1,4 @@
 .secrets
 NixOS/deploy-key*
+__pycache__/
+*.py[cod]
