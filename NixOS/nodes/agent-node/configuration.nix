@@ -179,9 +179,12 @@ in
 
   # ── Obsidian vault ──────────────────────────────────────────────────────────────────
   # Keeps /home/kay/knowledgebase in sync with the "Knowledgebase" vault, both ways, so
-  # notes the agents write go back to the other devices. Set up once as kay with
-  # `ob login` and `ob sync-setup --vault Knowledgebase --path ~/knowledgebase
-  # --device-name agent-node`; ob keeps the login and the vault link in kay's home.
+  # notes the agents write go back to the other devices. Set up once as kay with:
+  #   ob login
+  #   ob sync-setup --vault Knowledgebase --path ~/knowledgebase --device-name agent-node
+  #   ob sync-config --path ~/knowledgebase --file-types image,audio,video,pdf,unsupported
+  # (`unsupported` is needed so _Meta/Scripts/*.py and other non-media files sync too.)
+  # ob keeps the login and the vault link in kay's home.
   systemd.services.obsidian-sync = {
     description = "Obsidian Sync for kay's knowledgebase vault";
     wantedBy = [ "multi-user.target" ];
