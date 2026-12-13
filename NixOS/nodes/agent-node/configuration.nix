@@ -131,7 +131,8 @@ in
 
   # ── Knowledgebase maintenance timers ────────────────────────────────────────────────
   # Scheduled agy -p runs as kay in /home/kay/knowledgebase (requires the `Knowledgebase`
-  # project to be registered in agy and the skills in ~/knowledgebase/.agents/skills/).
+  # project to be registered in agy; skills live in _Meta/Skills/ so Obsidian Sync
+  # replicates them and are symlinked into ~/knowledgebase/.agents/skills below).
   # Output goes to journald -> Loki; failures alert ntfy (homelab-alerts).
   systemd.services.kb-triage-daily-notes = mkKbService {
     name = "triage-daily-notes";
@@ -166,8 +167,13 @@ in
     group = "kay";
   };
 
-  # Agenix creates the parent directory as root; hand it to kay
+  # Agenix creates ~/.aws as root; hand it to kay.
+  # Obsidian Sync ignores dotfolders (.agents/), so vault skills live in _Meta/Skills/
+  # (synced by Obsidian Sync) and are declaratively symlinked into .agents/skills here.
   systemd.tmpfiles.rules = [
     "d /home/kay/.aws 0700 kay kay -"
+    "d /home/kay/knowledgebase 0755 kay kay -"
+    "d /home/kay/knowledgebase/.agents 0755 kay kay -"
+    "L+ /home/kay/knowledgebase/.agents/skills - - - - ../_Meta/Skills"
   ];
 }
