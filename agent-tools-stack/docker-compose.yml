@@ -327,6 +327,9 @@ configs:
       suppress_key_server_warning: true
       allow_public_rooms_over_federation: false
       allow_public_rooms_without_auth: false
+      user_directory:
+        enabled: true
+        search_all_users: true
 
       # ── Push (ntfy as UnifiedPush / Matrix push gateway) ──────────────────────────────────
       # Synapse refuses outgoing requests to private addresses by default. The ntfy app registers
