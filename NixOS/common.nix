@@ -31,8 +31,11 @@
 
   # Enable cAdvisor for per-container Docker metrics (CPU, memory, network, I/O).
   # Port 9280 avoids colliding with nocodb (:8080) and llama-swap (:8080).
-  # Docker 29 uses containerd snapshotter (overlayfs) on newer nodes with its socket at
-  # /run/docker/containerd/containerd.sock (namespace `moby`), not /run/containerd/containerd.sock.
+  # Docker 29 uses the containerd snapshotter (overlayfs) on newer nodes with its socket at
+  # /run/docker/containerd/containerd.sock. Keep --containerd-namespace at its default (k8s.io):
+  # cAdvisor's Docker factory hardcodes the "moby" namespace internally, whereas setting
+  # --containerd-namespace=moby makes the containerd factory claim Docker cgroups first and
+  # replace container names with 64-char hex IDs.
   services.cadvisor = {
     enable = true;
     listenAddress = "0.0.0.0";
@@ -40,7 +43,6 @@
     extraOptions = [
       "--docker_only=true"
       "--containerd=/run/docker/containerd/containerd.sock"
-      "--containerd-namespace=moby"
       "--housekeeping_interval=15s"
       "--store_container_labels=false"
       "--disable_metrics=advtcp,cpu_topology,cpuset,hugetlb,memory_numa,percpu,process,referenced_memory,resctrl,sched,tcp,udp"
