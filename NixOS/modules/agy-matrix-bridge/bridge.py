@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Matrix capture bridge for Antigravity (agy) on agent-node.
+"""Matrix bridge for Antigravity (agy) on agent-node.
 
-Listens to an unencrypted Matrix room on the private Synapse homeserver,
-transcribes voice messages via Speaches, stages images/files locally, and
-dispatches each message sequentially to `agy -p` in the Obsidian vault.
+Listens to configured unencrypted Matrix rooms on the private Synapse
+homeserver, transcribes voice messages via Speaches, stages images/files
+locally, and dispatches each message sequentially to `agy -p` using that
+room's configured project, working directory, model, and skill/prompt.
 Replies in a Matrix thread (or direct replies) resume the corresponding `agy`
 conversation via `--conversation <id>`.
 """
@@ -39,6 +40,69 @@ MEDIA_MAX_AGE_SECONDS = 24 * 60 * 60
 
 
 @dataclasses.dataclass(frozen=True)
+class RoomRoute:
+    room_id: str
+    name: str
+    project: str | None
+    working_dir: Path
+    model: str
+    timeout: str
+    subprocess_timeout: float
+    skill: str | None = None
+    prompt: str | None = None
+    attachment_prompt: str | None = None
+
+
+def _opt_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
+    raw = json.loads(routes_file.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"Invalid routes config in {routes_file}: expected JSON object")
+
+    defaults = raw.get("defaults") if isinstance(raw.get("defaults"), dict) else {}
+    default_project = _opt_str(defaults.get("project")) if "project" in defaults else "Knowledgebase"
+    default_working_dir = _opt_str(defaults.get("workingDir")) or "/home/kay/knowledgebase"
+    default_model = _opt_str(defaults.get("model")) or "gemini-4-hydrogen-medium"
+    default_timeout = _opt_str(defaults.get("timeout")) or "5m"
+
+    raw_rooms = raw.get("rooms")
+    if not isinstance(raw_rooms, dict):
+        raise RuntimeError(f"Invalid routes config in {routes_file}: 'rooms' must be a JSON object")
+
+    routes: dict[str, RoomRoute] = {}
+    for room_id, spec in raw_rooms.items():
+        room_key = str(room_id).strip()
+        if not room_key.startswith("!"):
+            raise RuntimeError(f"Invalid Matrix room ID in {routes_file}: {room_id!r}")
+        if not isinstance(spec, dict):
+            raise RuntimeError(f"Route for {room_key} in {routes_file} must be a JSON object")
+
+        project = _opt_str(spec["project"]) if "project" in spec else default_project
+        working_dir = Path(_opt_str(spec.get("workingDir")) or default_working_dir)
+        model = _opt_str(spec.get("model")) or default_model
+        timeout = _opt_str(spec.get("timeout")) or default_timeout
+        routes[room_key] = RoomRoute(
+            room_id=room_key,
+            name=_opt_str(spec.get("name")) or room_key,
+            project=project,
+            working_dir=working_dir,
+            model=model,
+            timeout=timeout,
+            subprocess_timeout=parse_duration_seconds(timeout, default=300.0) + 60.0,
+            skill=_opt_str(spec.get("skill")),
+            prompt=_opt_str(spec.get("prompt")),
+            attachment_prompt=_opt_str(spec.get("attachmentPrompt")),
+        )
+    return routes
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
     homeserver: str
     access_token: str
@@ -46,12 +110,7 @@ class Config:
     speaches_url: str
     speaches_model: str
     agy_bin: str
-    agy_project: str
-    agy_model: str
-    agy_timeout: str
-    agy_subprocess_timeout: float
-    capture_skill: str
-    vault_dir: Path
+    rooms: dict[str, RoomRoute]
     state_dir: Path
     media_dir: Path
     ntfy_alert_url: str
@@ -67,9 +126,13 @@ class Config:
         if not allowed_user:
             raise RuntimeError("MATRIX_ALLOWED_USER is required")
 
+        routes_file_raw = os.environ.get("ROUTES_FILE", "").strip()
+        if not routes_file_raw:
+            raise RuntimeError("ROUTES_FILE is required")
+        rooms = load_routes(Path(routes_file_raw))
+
         state_dir = Path(os.environ.get("STATE_DIR", "/home/kay/.local/state/agy-matrix-bridge"))
         media_dir = Path(os.environ.get("MEDIA_DIR", str(state_dir / "media")))
-        agy_timeout = os.environ.get("AGY_TIMEOUT", "5m")
 
         return cls(
             homeserver=os.environ.get("MATRIX_HOMESERVER", "http://10.1.23.12:8008").rstrip("/"),
@@ -82,12 +145,7 @@ class Config:
                 "SPEACHES_MODEL", "deepdml/faster-whisper-large-v3-turbo-ct2"
             ),
             agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
-            agy_project=os.environ.get("AGY_PROJECT", "Knowledgebase"),
-            agy_model=os.environ.get("AGY_MODEL", "gemini-4-hydrogen-medium"),
-            agy_timeout=agy_timeout,
-            agy_subprocess_timeout=parse_duration_seconds(agy_timeout, default=300.0) + 60.0,
-            capture_skill=os.environ.get("CAPTURE_SKILL", "capture-to-knowledgebase"),
-            vault_dir=Path(os.environ.get("VAULT_DIR", "/home/kay/knowledgebase")),
+            rooms=rooms,
             state_dir=state_dir,
             media_dir=media_dir,
             ntfy_alert_url=os.environ.get("NTFY_ALERT_URL", "").strip(),
@@ -334,7 +392,7 @@ class StateStore:
 
 def build_prompt(
     *,
-    capture_skill: str,
+    route: RoomRoute,
     is_followup: bool,
     timestamp_iso: str,
     msg_kind: str,
@@ -349,11 +407,14 @@ def build_prompt(
     if is_followup:
         lines.append(f"Follow-up message from Matrix ({msg_kind}, {timestamp_iso}):")
     else:
-        lines.append(
-            f"Use the `{capture_skill}` skill to capture this incoming Matrix message into "
-            "the knowledgebase — either in today's daily note or as an entry in the matching "
-            'list under `"60 Lists"` (inspecting whichever lists currently exist there).'
-        )
+        if route.prompt:
+            lines.append(route.prompt)
+        elif route.skill:
+            lines.append(
+                f"Use the `{route.skill}` skill to handle this incoming Matrix message."
+            )
+        else:
+            lines.append("Incoming message from Matrix:")
         lines.append("")
         lines.append(f"- Timestamp: {timestamp_iso}")
         lines.append(f"- Source: Matrix ({msg_kind})")
@@ -378,16 +439,12 @@ def build_prompt(
             lines.append(f"- MIME type: {attachment_mime}")
         if attachment_size is not None:
             lines.append(f"- Size: {attachment_size} bytes")
-        if not is_followup:
-            lines.append(
-                "Copy or move this file into the knowledgebase and embed or link it in the "
-                "target daily note or list entry."
-            )
+        if not is_followup and route.attachment_prompt:
+            lines.append(route.attachment_prompt)
 
     lines.append("")
     lines.append(
-        "Keep your final reply concise (1-3 sentences) confirming what you saved or updated, "
-        "formatted cleanly for a Matrix chat message."
+        "Keep your final reply concise and formatted cleanly for a Matrix chat message."
     )
     return "\n".join(lines)
 
@@ -620,22 +677,26 @@ class MatrixBridge:
         os.chmod(dest, 0o600)
         return dest
 
-    async def run_agy(self, prompt: str, conversation_id: str | None) -> AgyResult:
+    async def run_agy(
+        self, route: RoomRoute, prompt: str, conversation_id: str | None
+    ) -> AgyResult:
         self.config.media_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            self.config.agy_bin,
-            "--project",
-            self.config.agy_project,
-            "--model",
-            self.config.agy_model,
-            "--dangerously-skip-permissions",
-            "--print-timeout",
-            self.config.agy_timeout,
-            "--output-format",
-            "json",
-            "--add-dir",
-            str(self.config.media_dir),
-        ]
+        cmd = [self.config.agy_bin]
+        if route.project:
+            cmd.extend(["--project", route.project])
+        cmd.extend(
+            [
+                "--model",
+                route.model,
+                "--dangerously-skip-permissions",
+                "--print-timeout",
+                route.timeout,
+                "--output-format",
+                "json",
+                "--add-dir",
+                str(self.config.media_dir),
+            ]
+        )
         if conversation_id:
             cmd.extend(["--conversation", conversation_id])
         cmd.extend(["-p", prompt])
@@ -644,26 +705,28 @@ class MatrixBridge:
         env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
 
         LOG.info(
-            "Running agy (project=%s, model=%s, resume=%s)",
-            self.config.agy_project,
-            self.config.agy_model,
+            "Running agy (room=%s, project=%s, cwd=%s, model=%s, resume=%s)",
+            route.name,
+            route.project or "-",
+            route.working_dir,
+            route.model,
             conversation_id or "new",
         )
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=str(self.config.vault_dir),
+            cwd=str(route.working_dir),
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
             stdout_b, stderr_b = await asyncio.wait_for(
-                proc.communicate(), timeout=self.config.agy_subprocess_timeout
+                proc.communicate(), timeout=route.subprocess_timeout
             )
         except asyncio.TimeoutError:
             proc.kill()
             await proc.communicate()
-            raise RuntimeError(f"agy timed out after {self.config.agy_timeout}")
+            raise RuntimeError(f"agy timed out after {route.timeout}")
 
         stdout = stdout_b.decode("utf-8", errors="replace")
         stderr = stderr_b.decode("utf-8", errors="replace").strip()
@@ -684,6 +747,8 @@ class MatrixBridge:
         content = event.get("content", {})
         msgtype = str(content.get("msgtype", ""))
 
+        route = self.config.rooms.get(room_id)
+        route_name = route.name if route is not None else room_id
         thread_root = self.state.resolve_thread_root(room_id, event_id, content)
         existing_conv_id = self.state.get_conversation_id(room_id, thread_root)
 
@@ -694,8 +759,14 @@ class MatrixBridge:
             timestamp = dt.datetime.now().astimezone()
         timestamp_iso = timestamp.isoformat(timespec="seconds")
 
-        await self.set_typing(room_id, True)
+        typing_started = False
         try:
+            if route is None:
+                LOG.debug("Skipping event %s in unconfigured room %s", event_id, room_id)
+                return
+
+            await self.set_typing(room_id, True)
+            typing_started = True
             transcript: str | None = None
             text = ""
             attachment_path: Path | None = None
@@ -754,7 +825,7 @@ class MatrixBridge:
                 return
 
             prompt = build_prompt(
-                capture_skill=self.config.capture_skill,
+                route=route,
                 is_followup=existing_conv_id is not None,
                 timestamp_iso=timestamp_iso,
                 msg_kind=msg_kind,
@@ -767,7 +838,7 @@ class MatrixBridge:
             )
 
             try:
-                result = await self.run_agy(prompt, existing_conv_id)
+                result = await self.run_agy(route, prompt, existing_conv_id)
             except RuntimeError as exc:
                 if existing_conv_id is not None:
                     LOG.warning(
@@ -776,7 +847,7 @@ class MatrixBridge:
                         exc,
                     )
                     fresh_prompt = build_prompt(
-                        capture_skill=self.config.capture_skill,
+                        route=route,
                         is_followup=False,
                         timestamp_iso=timestamp_iso,
                         msg_kind=msg_kind,
@@ -787,7 +858,7 @@ class MatrixBridge:
                         attachment_mime=attachment_mime,
                         attachment_size=attachment_size,
                     )
-                    result = await self.run_agy(fresh_prompt, None)
+                    result = await self.run_agy(route, fresh_prompt, None)
                 else:
                     raise
 
@@ -803,10 +874,16 @@ class MatrixBridge:
                 conv_id,
             )
             await self.send_reaction(room_id, event_id, "✅")
-            LOG.info("Processed %s (thread=%s, conv=%s)", event_id, thread_root, conv_id)
+            LOG.info(
+                "Processed %s in %s (thread=%s, conv=%s)",
+                event_id,
+                route.name,
+                thread_root,
+                conv_id,
+            )
 
         except Exception as exc:
-            LOG.exception("Failed to process event %s", event_id)
+            LOG.exception("Failed to process event %s in %s", event_id, route_name)
             await self.send_reaction(room_id, event_id, "❌")
             try:
                 await self.send_thread_reply(
@@ -817,10 +894,13 @@ class MatrixBridge:
                 )
             except Exception:
                 LOG.exception("Failed to send error reply to Matrix")
-            await self.alert_ntfy("agy-matrix-bridge failed", f"Event {event_id}: {exc}")
+            await self.alert_ntfy(
+                "agy-matrix-bridge failed", f"Room {route_name}, event {event_id}: {exc}"
+            )
 
         finally:
-            await self.set_typing(room_id, False)
+            if typing_started:
+                await self.set_typing(room_id, False)
             if item.pending_reaction_id:
                 await self.redact_event(room_id, item.pending_reaction_id)
             self.state.mark_processed(event_id)
@@ -854,6 +934,16 @@ class MatrixBridge:
             if invited_by_allowed:
                 try:
                     await self.join_room(room_id)
+                    if room_id not in self.config.rooms:
+                        LOG.info(
+                            "Joined unconfigured room %s; add it to NixOS/modules/agy-matrix-bridge.nix to enable",
+                            room_id,
+                        )
+                        await self.send_notice(
+                            room_id,
+                            f"Joined room {room_id}. This room is not configured yet — add it to "
+                            "NixOS/modules/agy-matrix-bridge.nix to route messages here to a skill or project.",
+                        )
                 except Exception as exc:
                     LOG.warning("Failed to join invited room %s: %s", room_id, exc)
             else:
@@ -909,6 +999,8 @@ class MatrixBridge:
 
                 batch_events: list[tuple[str, dict[str, Any]]] = []
                 for room_id, room_data in data.get("rooms", {}).get("join", {}).items():
+                    if room_id not in self.config.rooms:
+                        continue
                     events = room_data.get("timeline", {}).get("events", [])
                     for ev in events:
                         sender = ev.get("sender")
@@ -972,6 +1064,20 @@ class MatrixBridge:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
         self.config.media_dir.mkdir(parents=True, exist_ok=True)
         self.prune_old_media()
+
+        if not self.config.rooms:
+            LOG.warning("No Matrix rooms configured; bridge will ignore all room messages")
+        else:
+            for route in self.config.rooms.values():
+                LOG.info(
+                    "Configured room %s (%s): project=%s, cwd=%s, skill=%s, model=%s",
+                    route.room_id,
+                    route.name,
+                    route.project or "-",
+                    route.working_dir,
+                    route.skill or "-",
+                    route.model,
+                )
 
         worker = asyncio.create_task(self.worker_loop(), name="agy-worker")
         syncer = asyncio.create_task(self.sync_loop(), name="matrix-sync")
