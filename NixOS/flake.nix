@@ -59,14 +59,6 @@
         ];
       };
 
-      "another-node" = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
-        modules = baseModules ++ [
-          ./nodes/another-node/configuration.nix 
-          ./modules/hawser.nix
-        ];
-      };
-
       "hermes-node" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = baseModules ++ [

@@ -25,7 +25,7 @@ VictoriaMetrics acts as the unified metrics backbone for the entire homelab, rep
 | Comin nodes | 4243 | GitOps deployment status (pull success, current revision) |
 | Docker daemon | 9323 | Engine-level container counts and daemon telemetry |
 | cAdvisor | 9280 | Per-container Docker CPU, memory (working set, RSS, page cache), network, and disk I/O (`--docker_only=true`) |
-| Node Exporters | 9100 | Hardware telemetry (CPU, RAM, disk) from all NixOS nodes (including `gpu-worker`; not `hermes-node` and `another-node`, which are being retired) |
+| Node Exporters | 9100 | Hardware telemetry (CPU, RAM, disk) from all NixOS nodes (including `gpu-worker`; not `hermes-node`, which is being retired) |
 
 ### Grafana
 

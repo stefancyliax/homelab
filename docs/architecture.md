@@ -365,10 +365,6 @@ It also hosts a synced copy of your Obsidian vault via Syncthing for the agent t
 | Port 9119 | NixOS firewall config | ✅ Open |
 | Port 8384 (Tailscale only) | NixOS firewall config | ✅ Open |
 
-#### Auxiliary / Test Node (`another-node`, NixOS VM)
-
-A lightweight auxiliary NixOS VM used for testing new modules, packages, and staging GitOps configurations before rolling them out across production nodes. Managed by Comin and monitored by Prometheus. Only started when needed for testing.
-
 #### ~~Ollama Node (NixOS VM)~~ — Deprecated
 
 > [!WARNING]

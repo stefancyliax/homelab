@@ -199,6 +199,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 ### Completed
 
 
+- [x] **Retire `another-node`:** Removed the retired auxiliary test VM from `NixOS/flake.nix`, `NixOS/secrets.nix`, and `NixOS/nodes/another-node/`, and updated the NixOS Fleet Versions Grafana dashboard to filter by active `comin` scrape targets instead of a 90-day lookback.
 - [x] **Centralized Logging:** Deployed Loki in infra-stack and Promtail (now Grafana Alloy) via NixOS common module for shipping journald and Docker logs from all nodes.
 - [x] **Monitoring Stack:** Consolidated onto VictoriaMetrics, Grafana, and Loki with node exporters and fully declarative dashboards!
 - [x] **Comin Migration:** Natively implemented Comin across all nodes, removing all traces of Colmena.
@@ -227,8 +228,7 @@ homelab/
 │   │   ├── gpu-worker/
 │   │   ├── hermes-node/        # Hermes AI coding agent
 │   │   ├── runner-node/        # Self-hosted GitHub Actions runner
-│   │   ├── nuc/                # Physical Intel NUC, development (bare metal)
-│   │   └── another-node/       # Auxiliary / test node
+│   │   └── nuc/                # Physical Intel NUC, development (bare metal)
 │   ├── modules/            # Reusable NixOS modules (Dockhand, Hawser, Llama-swap)
 │   ├── secrets/            # Agenix-encrypted secret files (.age)
 │   └── secrets.nix         # SSH key → secret file mappings
