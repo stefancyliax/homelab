@@ -73,7 +73,7 @@ For full hardware specs, networking, and service placement details, see [docs/ar
 - [x] **Paperless-GPT Native Parsing:** ~~Set up a secondary instance of `paperless-gpt` using `docling` as the backend for non-scanned/digital native documents (e.g., received via email).~~ Dropped — Paperless-ngx already extracts the text layer of digital documents itself.
 - [x] **Paperless Email Ingress:** Email fetching, accounts, and routing rules configured and functional in Paperless-ngx.
 - [x] **LLM Backend Migration (gpu-worker):** Migrated the `gpu-worker` from `ollama` to `llama-swap` as a native NixOS service with CUDA-accelerated `llama-cpp`. Initial model: Qwen3-VL-8B-Instruct (Q4_K_M). See [gpu-worker.md](docs/gpu-worker.md).
-- [ ] **Tune Hermes GPU Offload:** Tune the `--n-gpu-layers` for the Qwen3.6-35B-A3B model on the GPU worker to maximize VRAM usage while leaving room for context.
+- [ ] **Replace Qwen3.6 with Qwen4:** Replace `Qwen3.6-35B-A3B` (`qwen3.6-35b`) on the `gpu-worker` (`NixOS/modules/llama-swap.nix`, Hindsight reflect model in `agent-tools-stack/docker-compose.yml`, and [gpu-worker.md](docs/gpu-worker.md)) with Qwen4 (supersedes tuning Qwen3.6 GPU offload).
 - [x] **LLM Backend Migration (ollama-node):** Deprecated. The `ollama-node` proved too slow for inference. All LLM tasks now handled by the `gpu-worker` via llama-swap.
 - [x] **Vision LLM Tuning:** Vision LLM parameters tuned and finalized.
 - [ ] **ComfyUI Deployment:** Deploy [ComfyUI](https://github.com/comfyanonymous/ComfyUI) on the `gpu-worker` for GPU-accelerated image generation workflows.
@@ -87,7 +87,7 @@ For full hardware specs, networking, and service placement details, see [docs/ar
 - [ ] **Shared Agent Browser:** Run headed Chromium (`lscr.io/linuxserver/chromium`, Selkies UI + persistent profile) alongside `mcr.microsoft.com/playwright/mcp` (internal Docker network only, no LAN CDP/MCP ports) in `agent-tools-stack` on `agent-tools-node`, exposed to the agents solely through Executor's `agent-browser` app so `agent-node` stays headless while avoiding headless-browser blocks and unauthenticated LAN browser access. See [architecture.md](docs/architecture.md#agent-browser).
     - [x] In the repo: `chromium` and `playwright-mcp` in `agent-tools-stack/docker-compose.yml` (internal-only CDP/MCP), Caddy route (`browser.home.stefancyliax.de` behind Authelia), Homepage tile.
     - [x] In Executor: deployed and verified as the `agent-browser` app (`mcpRouter` → `http://chromium:8931/mcp`, 25 Playwright tools).
-    - [ ] Verify deployment after lockdown: confirm `:9222` and `:8931` are closed on `10.1.23.12`, `agent-browser` still works via Executor, and `https://browser.home.stefancyliax.de` loads the Selkies UI behind Authelia.
+    - [x] Verified after lockdown: `:9222` and `:8931` are closed on `10.1.23.12`, `agent-browser` works via Executor, and `https://browser.home.stefancyliax.de` loads the Selkies UI behind Authelia.
     - [ ] Wire agents on `agent-node` (as `kay`): connect Claude Code, Antigravity, and Hermes to Executor.
 - [x] **Host `google/embeddinggemma-2` for Hindsight:** `hindsight-embeddings` in the `agent-tools-stack` serves EmbeddingGemma 2 (Q8_0 GGUF, 768 dimensions) through llama.cpp's OpenAI-compatible `/v1/embeddings`, and both Hindsight instances use it via `HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai` (port 8082). This replaced the built-in `bge-small-en-v1.5` (384 dimensions, English only); the memory store was started fresh, because Hindsight cannot change the dimension of stored memories.
 - [x] **Host Extraction SLM on `vault` for Hindsight:** `hindsight-llm` in the `agent-tools-stack` runs Gemma 4 E2B (Q4_K_M) on llama.cpp with 6 threads, CPU only. Hindsight sends retain and consolidation to it, so background memory work no longer needs the `gpu-worker`; reflect stays on the `gpu-worker`. The work instance uses it for all LLM calls (port 8081).
@@ -97,12 +97,7 @@ For full hardware specs, networking, and service placement details, see [docs/ar
     - [x] Dockhand deployment notifications (configured via Dockhand UI).
     - [x] Proxmox hypervisor events (configured via Proxmox webhook target).
     - [x] GitHub Actions CI failure notifications (`nixos-check.yml`).
-- [ ] **Dashboard APIs:** Connect Homepage widgets to live data sources:
-    - [x] ~~Proxmox API token for hypervisor metrics.~~ Widget removed; Homepage only links to PDM, `vault` and `phil`.
-    - [x] ~~PBS API tokens for backup metrics.~~ PBS dropped.
-    - [ ] Home Assistant long-lived access token for entity telemetry.
-    - [ ] Paperless-ngx API token for inbox count badges.
-    - [ ] Grafana & SSO metrics via the Homepage REST parser.
+- [x] **Dashboard APIs:** ~~Connect Homepage widgets to live data sources.~~ Decided against API widgets; Homepage stays a static link dashboard.
 - [ ] **`vault` DMI ASPM:** The CPU package on `vault` idles at 2.3 W but never gets past package C3 (limit is C10, PCIe L1 is on everywhere, SATA, USB, chipset LTR and the iGPU driver are ruled out). Next time in the BIOS, check the DMI entries under Advanced → Platform Misc Configuration (DMI Link ASPM Control, DMI ASPM, DMI Gen3 ASPM) and set them to enabled / L1. Verify with `powertop` (Idle stats): the Pkg column should show time in C6 or deeper. Worth about 2 W at most.
 - [ ] **Grafana Dashboards:** Set up proper Grafana dashboards for monitoring, covering both Proxmox hosts (`phil`, `vault`) and all nodes. See [monitoring.md](docs/monitoring.md).
 - [x] **Per-container Docker metrics:** Enabled `services.cadvisor` on port `9280` (`--docker_only=true`, `--store_container_labels=false`) in `NixOS/common.nix`, added a `cadvisor` scrape job with `host` labels in `infra-stack/victoriametrics/scrape.yml`, and replaced the broken `docker.json` Grafana dashboard with a per-container CPU/RAM/I/O dashboard. See [monitoring.md](docs/monitoring.md).
@@ -158,13 +153,8 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [x] **`work-tools-node` / `work-tools-stack`:** NixOS VM on `phil` with a second Hindsight instance for work, with its own Caddy routes and a `dockhand-work-tools.yml` workflow.
 - [x] **Garage:** `services.garage` on `agent-tools-node` (single node, data on the passed-through SATA SSD, metadata on the VM disk, RPC secret via Agenix). Config is in `modules/garage.nix`.
 - [x] **Artifact hosting:** One Garage bucket (`artifacts`) in website mode behind a single Caddy route (`artifacts.home.stefancyliax.de` → Garage web endpoint, no Authelia). Each artifact is a path in the bucket, so pushing a file publishes it without touching Caddy or DNS. The S3 API is exposed at `s3.home.stefancyliax.de` for uploads, with one write key per machine (`agent-node`, `desktop`); the `agent-node` key comes from Agenix as `~/.aws/credentials`. Uploads go through the `publish-s3` agent skill, which uploads and prints the URL.
-- [ ] **Jellyfin:** Runs in the `storage-stack` on `storage-node` at `jellyfin.home.stefancyliax.de`, with the UHD 770 render node mapped in and `/mnt/backup/media` (on the 2 TB disk for now) as the library.
-    - [x] First-run wizard.
-    - [ ] Add `10.1.23.184` (Caddy) under Networking → Known proxies.
-    - [ ] Enable Intel QuickSync under Playback → Transcoding and confirm a transcode shows up in `intel_gpu_top`.
-    - [x] Authelia via the SSO plugin: OIDC client in `infra-stack/authelia/configuration.yml` and the provider in the plugin settings.
-    - [ ] Libraries under `/media` in Jellyfin, which is `/mnt/backup/media` on the 2 TB disk.
-    - [ ] Later: move the media library to the 6 TB; only the host path in the compose file changes.
+- [x] **Jellyfin:** Fully functional in the `storage-stack` on `storage-node` at `jellyfin.home.stefancyliax.de`, with the UHD 770 render node mapped in (Intel QuickSync), Caddy (`10.1.23.184`) configured as a known proxy, Authelia via the SSO plugin, and libraries under `/media` (`/mnt/backup/media` on the 2 TB disk for now).
+    - [ ] Later: move the media library to the 6 TB disk (`/mnt/data`); only the host path in `storage-stack/docker-compose.yml` changes.
 - [x] **NextExplorer move:** NextExplorer runs in the `storage-stack` with a `dockhand-storage.yml` workflow, and its Caddy route points at `storage-node`. No data moved: it only gave access to `/mnt/data` on `services-node`.
 - [x] **Remove dropped services:** Delete the commented-out Stirling PDF, Tududi and Paperless-AI blocks and their volumes from the `services-stack` compose files.
 - [x] **Scanner service:** The HP ScanJet Pro 2600 f1 container runs in the `storage-stack` on `storage-node` on `vault`, where the scanner physically stands. The scanner is passed through by USB (see [proxmox-setup.md](docs/proxmox-setup.md#usb-passthrough)); the container gets the whole `/dev/bus/usb` tree and writes to the `paperless-consume` share of `services-node`, which `storage-node` automounts at `/mnt/paperless-consume`. See [scanner/README.md](storage-stack/scanner/README.md).
@@ -178,7 +168,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [ ] Always-on Claude Remote Control (`claude remote-control`) declared as a service for `kay`.
     - [ ] Hermes on Matrix: `MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token and `MATRIX_ALLOWED_USERS` in `~/.hermes/.env`; STT through Speaches (`stt.provider: openai`, `stt.openai.base_url: http://10.1.23.12:8000/v1`, `stt.openai.model: deepdml/faster-whisper-large-v3-turbo-ct2` in `config.yaml`).
     - [x] Obsidian Sync: vault "Knowledgebase" at `/home/kay/knowledgebase`, kept current by the `obsidian-sync` service.
-    - [ ] Knowledgebase maintenance timers (`kb-triage-daily-notes` 02:00, `kb-enrich-my-inbox` 03:00, `kb-vault-health-check` Sun 06:00 via `agy -p` + `ntfy` on failure): declared in `nodes/agent-node/configuration.nix`; register `Knowledgebase` project in `agy`, test-run once, and disable the old Mac automations.
+    - [x] Knowledgebase maintenance timers (`kb-triage-daily-notes` 02:00, `kb-enrich-my-inbox` 03:00, `kb-vault-health-check` Sun 06:00 via `agy -p` + `ntfy` on failure): declared in `nodes/agent-node/configuration.nix` and running.
     - [x] Knowledgebase daily Git backup (`kb-git-backup` 04:00 → `stefancyliax/knowledgebase`): systemd service/timer and Agenix deploy key (`secrets/kb-backup-deploy-key.age`) deployed and verified on `agent-node` (replaces Mac Obsidian Git auto-push); `ob sync-config` configured with `--file-types image,audio,video,pdf,unsupported` so `_Meta/Scripts/*.py` and other files sync too.
     - [x] Matrix bridge (`agy-matrix-bridge`): NixOS module (`modules/agy-matrix-bridge.nix`), Python daemon (`bridge.py`), and Agenix token (`secrets/agy-matrix-token.age`) deployed and working for voice (Speaches), text/links, images/files, and thread session resumption via `agy --conversation`. Routes by Matrix Room ID (`rooms` map in `modules/agy-matrix-bridge.nix` with per-room `project`, `workingDir`, `model`, `timeout`, `skill`, `prompt`, and `attachmentPrompt`; unconfigured rooms are ignored). Currently routes `Knowledgebase Input` to `capture-to-knowledgebase` (daily notes + dynamic lists in `60 Lists`); vault skills live in `_Meta/Skills/` (synced by Obsidian Sync) and are symlinked into `.agents/skills` via `systemd.tmpfiles.rules`.
     - [ ] Repos under `/home/kay/repos`, with GitHub credentials for `kay`.
@@ -193,7 +183,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [x] Restart ntfy for the new `base-url`; check the Matrix gateway endpoint.
     - [x] Phone: ntfy app on `ntfy.home.stefancyliax.de`, Element X (or Element) with ntfy as UnifiedPush distributor; check threads, push with the app closed, and a voice message.
 - [ ] **Retire `hermes-node`:** After migrating to `agent-node`, remove the node from the flake, its Syncthing route in Caddy and its scrape targets.
-- [ ] **`nuc`:** Bare-metal NixOS node for development (i3-8109U, 16 GB), scaffolded in the flake (`nodes/nuc/`) with Comin. Install NixOS, swap in the generated `hardware-configuration.nix`, add its host key to `secrets.nix` for the Comin PAT and bootstrap it. Runs on Ethernet only. See [deployment.md](docs/deployment.md#provisioning-the-nuc).
+- [x] **`nuc`:** Bare-metal NixOS node for development (i3-8109U, 16 GB), set up and functional on Ethernet (`10.1.23.5`) with Comin and Agenix. See [deployment.md](docs/deployment.md#provisioning-the-nuc).
 - [ ] **Observability & ingress for new guests:** Scrape targets, Homepage entries and Caddy routes for `vault` and every new node.
 
 ### Completed

@@ -46,7 +46,7 @@ A dedicated physical node for AI inference. Not always online — powers on when
 | OS | NixOS (managed via Comin) |
 | Network | Ethernet only (`10.1.23.5`). Wi-Fi was dropped: it lost the connection under USB 3 interference (webcam, USB-C monitor) and broke routing while Ethernet was up in the same subnet |
 
-Bare-metal NixOS node for development, with Claude Code (from its own `nixpkgs-claude` input, see [deployment.md](deployment.md#claude-code-version)), [herdr](https://github.com/herdrdev/herdr) (from its own flake, pinned to a release tag in `flake.nix`) and git installed. A webcam and an ESP32 hang off it by USB; `stefan` is in the `video` and `dialout` groups to use them without sudo, and their tools come from `nix-shell` when needed. 🔲 Planned: the flake entry (`nodes/nuc/`) is scaffolded and waits for the real hardware configuration. See [deployment.md](deployment.md#provisioning-the-nuc).
+Bare-metal NixOS node for development, with Claude Code (from its own `nixpkgs-claude` input, see [deployment.md](deployment.md#claude-code-version)), [herdr](https://github.com/herdrdev/herdr) (from its own flake, pinned to a release tag in `flake.nix`) and git installed. A webcam and an ESP32 hang off it by USB; `stefan` is in the `video` and `dialout` groups to use them without sudo, and their tools come from `nix-shell` when needed. ✅ Running, managed via Comin. See [deployment.md](deployment.md#provisioning-the-nuc).
 
 ## Networking
 
