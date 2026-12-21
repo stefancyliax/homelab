@@ -149,7 +149,7 @@ Dockhand is deployed natively via NixOS modules (`virtualisation.oci-containers`
 
 Hosts user-facing application workloads via Docker Compose, orchestrated by Dockhand through the [Hawser](https://github.com/nicotsx/hawser) agent. See [services.md](services.md) for the full list. Also hosts local Samba network shares (`paperless-consume` and `grimmory-bookdrop`) discoverable via WSDD.
 
-NextExplorer has moved to [`storage-node`](#storage-node-nixos-vm). The AI-supporting services (Open-WebUI, NocoDB, Speaches, Hindsight) already run on [`agent-tools-node`](#agent-tools-node-nixos-vm). Paperless, ZeroByte and Grimmory stay.
+NextExplorer has moved to [`storage-node`](#storage-node-nixos-vm). The AI-supporting services (NocoDB, Speaches, Hindsight) already run on [`agent-tools-node`](#agent-tools-node-nixos-vm). Paperless, ZeroByte and Grimmory stay.
 
 #### GitHub Runner (NixOS VM)
 
@@ -197,7 +197,6 @@ The services the AI agents and workflows rely on, kept apart from the general ap
 |---|---|
 | [Hindsight](https://github.com/vectorize-io/hindsight) | Docker Compose (`agent-tools-stack`), ✅ moved |
 | [Speaches (STT)](https://github.com/speaches-ai/speaches) | Docker Compose (`agent-tools-stack`). OpenAI-compatible STT API at `10.1.23.12:8000` for the agents, Whisper `deepdml/faster-whisper-large-v3-turbo-ct2` (int8, German and English, kept loaded; ~9 s per short message, ~2 GB RAM). The model sits in the `speaches_hf_cache` volume; on a fresh volume download it once with `curl -X POST http://10.1.23.12:8000/v1/models/deepdml/faster-whisper-large-v3-turbo-ct2` (the `latest-cpu` image has no preload option). Replaced Parakeet, whose int8 model returned empty text for short German voice messages |
-| [Open-WebUI](https://github.com/open-webui/open-webui) | Docker Compose (`agent-tools-stack`), ✅ moved |
 | [NocoDB](https://nocodb.com/) | Docker Compose (`agent-tools-stack`), ✅ moved |
 | [Garage](https://garagehq.deuxfleurs.fr/) S3 (~100 GB, dev use) | Native NixOS service (`services.garage`, `modules/garage.nix`). Data on the SATA SSD passed through from `vault` (XFS, `/mnt/garage`), metadata on the VM disk |
 | Artifact hosting (Claude/Gemini HTML artifacts) | One Garage website bucket behind one Caddy route on `infra-node`; each artifact is a path, published by an S3 upload. No authentication |
@@ -374,8 +373,6 @@ A lightweight auxiliary NixOS VM used for testing new modules, packages, and sta
 
 > [!WARNING]
 > The Ollama Node has been deprecated. It proved too slow for practical LLM inference. All OCR and tagging tasks have been migrated to the GPU Worker's llama-swap backend.
-
-[Open-WebUI](https://github.com/open-webui/open-webui) runs on `agent-tools-node` (via Docker Compose) and connects to the GPU Worker's llama-swap API.
 
 #### GPU Worker AI Backend
 

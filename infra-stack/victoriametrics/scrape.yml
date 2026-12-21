@@ -50,3 +50,27 @@ scrape_configs:
         - '10.1.23.47:9323'
         - '10.1.23.122:9323'
         - '10.1.23.5:9323'
+
+  - job_name: 'cadvisor'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['10.1.23.184:9280']
+        labels: { host: 'infra-node' }
+      - targets: ['10.1.23.224:9280']
+        labels: { host: 'services-node' }
+      - targets: ['10.1.23.247:9280']
+        labels: { host: 'gpu-worker' }
+      - targets: ['10.1.23.16:9280']
+        labels: { host: 'runner-node' }
+      - targets: ['10.1.23.65:9280']
+        labels: { host: 'storage-node' }
+      - targets: ['10.1.23.34:9280']
+        labels: { host: 'agent-node' }
+      - targets: ['10.1.23.12:9280']
+        labels: { host: 'agent-tools-node' }
+      - targets: ['10.1.23.47:9280']
+        labels: { host: 'work-tools-node' }
+      - targets: ['10.1.23.122:9280']
+        labels: { host: 'frigate-node' }
+      - targets: ['10.1.23.5:9280']
+        labels: { host: 'nuc' }

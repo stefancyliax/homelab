@@ -66,10 +66,6 @@
         href: https://homeassistant.home.stefancyliax.de
         icon: home-assistant
         description: Home Automation Hub
-    - Open-WebUI:
-        href: https://open-webui.home.stefancyliax.de
-        icon: open-webui
-        description: LLM Chat Interface
     - NocoDB:
         href: https://nocodb.home.stefancyliax.de
         icon: nocodb

@@ -29,6 +29,20 @@
     port = 9100;
   };
 
+  # Enable cAdvisor for per-container Docker metrics (CPU, memory, network, I/O).
+  # Port 9280 avoids colliding with nocodb (:8080) and llama-swap (:8080).
+  services.cadvisor = {
+    enable = true;
+    listenAddress = "0.0.0.0";
+    port = 9280;
+    extraOptions = [
+      "--docker_only=true"
+      "--housekeeping_interval=15s"
+      "--store_container_labels=false"
+      "--disable_metrics=advtcp,cpu_topology,cpuset,hugetlb,memory_numa,percpu,process,referenced_memory,resctrl,sched,tcp,udp"
+    ];
+  };
+
   # Enable Grafana Alloy for Log Shipping (replaces Promtail, removed in nixos-26.05)
   services.alloy.enable = true;
   # Read container logs through the Docker socket (the log files under /var/lib/docker are root-only)
@@ -94,8 +108,8 @@
     }
   '';
 
-  # Open Docker metrics port
-  networking.firewall.allowedTCPPorts = [ 9323 ];
+  # Open Docker daemon metrics (9323) and cAdvisor container metrics (9280) ports
+  networking.firewall.allowedTCPPorts = [ 9323 9280 ];
 
   environment.systemPackages = with pkgs; [
     vim

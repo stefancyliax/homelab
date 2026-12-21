@@ -43,7 +43,7 @@ The Docker engine is configured with `nvidia-container-toolkit` passthrough (`ha
 - Access is restricted to the internal Tailscale network
 
 **Current models:** 
-- [Qwen3-VL-8B-Instruct](https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF) (`Q4_K_M` quantization) — a vision-language model supporting both text and image inputs. Ideal for document processing (Paperless-AI/GPT) and general chat via Open-WebUI.
+- [Qwen3-VL-8B-Instruct](https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF) (`Q4_K_M` quantization) — a vision-language model supporting both text and image inputs. Ideal for document processing (Paperless-GPT).
 - [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (`Q4_K_XL` quantization) — standard text/chat model (16k context).
 - **Qwen3.5-9B Hermes** (`Q4_K_XL` quantization) — optimized version for Hermes coding agent with 120k context and Flash Attention.
 - [Qwen3.6-35B-A3B](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) (`UD-Q4_K_M` quantization) — 35B sparse MoE model (3B active params). Uses `--n-cpu-moe 20` to offload routed experts to system RAM, fitting within 16GB VRAM, with `--reasoning-budget 2048` and Flash Attention. Requires ≥32GB system RAM.
@@ -127,7 +127,7 @@ sudo wget -O /var/lib/models/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf \
 
 **Adding more models:** Edit `modules/llama-swap.nix` and add entries to `settings.models`. llama-swap will automatically swap between them on demand — only one model is loaded at a time (unless a `matrix` is defined).
 
-**Integration:** Open-WebUI and other services on the Services Node can connect to this instance's API at `http://<gpu-worker-ip>:8080`.
+**Integration:** Services such as Paperless-GPT and Hindsight can connect to this instance's API at `http://<gpu-worker-ip>:8080`.
 
 ### System Tools
 

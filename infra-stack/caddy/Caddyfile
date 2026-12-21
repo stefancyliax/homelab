@@ -160,12 +160,6 @@
 		reverse_proxy 10.1.23.47:8888
 	}
 
-	# Open-WebUI (OIDC SSO handled by the application)
-	@open-webui host open-webui.home.stefancyliax.de
-	handle @open-webui {
-		reverse_proxy 10.1.23.12:3000
-	}
-
 	# NextExplorer (OIDC SSO handled by the application)
 	@nextexplorer host nextexplorer.home.stefancyliax.de
 	handle @nextexplorer {
