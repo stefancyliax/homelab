@@ -75,7 +75,7 @@ Maintain `infra-stack/victoriametrics/scrape.yml` defining:
 
 ### 3. Enable Node Exporters
 
-On each NixOS VM, enable `node_exporter` (port 9100) and `services.cadvisor` (port 9280, avoiding `:8080` collisions with `nocodb` and `llama-swap`, with `--docker_only=true` and `--store_container_labels=false`) via `NixOS/common.nix`. Docker daemon engine metrics are also exposed on port 9323.
+On each NixOS VM, enable `node_exporter` (port 9100) and `services.cadvisor` (port 9280, avoiding `:8080` collisions with `nocodb` and `llama-swap`, with `--docker_only=true`, `--containerd=/run/docker/containerd/containerd.sock`, `--containerd-namespace=moby`, and `--store_container_labels=false`) via `NixOS/common.nix`. Docker daemon engine metrics are also exposed on port 9323.
 
 VMs cannot see the host's sensors, so the Proxmox hosts `phil` and `vault` run their own `node_exporter` for CPU, board, NVMe and disk temperatures (`node_hwmon_temp_celsius`). This is set up by hand on each host, not GitOps-managed:
 
