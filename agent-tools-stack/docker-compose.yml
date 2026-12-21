@@ -102,7 +102,11 @@ services:
       LLAMA_ARG_HF_REPO: bartowski/google_gemma-4-E2B-it-GGUF
       LLAMA_ARG_HF_FILE: google_gemma-4-E2B-it-Q4_K_M.gguf
       LLAMA_ARG_ALIAS: gemma-4-e2b-it
-      LLAMA_ARG_CTX_SIZE: "16384"
+      LLAMA_ARG_CTX_SIZE: "32768"
+      LLAMA_ARG_FLASH_ATTN: "on"
+      LLAMA_ARG_CACHE_TYPE_K: "q8_0"
+      LLAMA_ARG_CACHE_TYPE_V: "q8_0"
+      LLAMA_ARG_THINK_BUDGET: "512"
       LLAMA_ARG_N_PARALLEL: "1"
       LLAMA_ARG_THREADS: "6"
     volumes:
