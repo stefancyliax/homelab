@@ -144,6 +144,7 @@ Cluster-wide push notifications are handled by a self-hosted [ntfy](https://ntfy
 - **btrfs scrub → ntfy:** ✅ `ExecStopPost` hook on the scrub service in `nodes/storage-node/configuration.nix`. Reports each monthly scrub of `/mnt/backup` to `homelab-alerts`: low priority when it passes, high when it finds errors, default when it was cancelled.
 - **Knowledgebase maintenance & backup timers → ntfy:** ✅ `ExecStopPost` hook on `kb-*` services (`kb-triage-daily-notes`, `kb-enrich-my-inbox`, `kb-vault-health-check`, `kb-git-backup`) in `nodes/agent-node/configuration.nix`. Sends a high-priority alert to `homelab-alerts` when a scheduled run fails.
 - **Matrix capture bridge (`agy-matrix-bridge`) → ntfy:** ✅ Configured in `modules/agy-matrix-bridge.nix`. Sends a high-priority alert to `homelab-alerts` when voice transcription, media download, or `agy -p` processing fails.
+- **Obsidian tag watcher (`kb-tag-watcher`) → ntfy:** 🔲 Planned (`modules/kb-tag-watcher.nix`). High-priority failure alerts to `homelab-alerts` (optional completion notifications TBD).
 - **Grafana → ntfy:** 🔲 Planned. Webhook contact point targeting `homelab-alerts`.
 - **Home Assistant → ntfy:** 🔲 Planned. Will likely use Telegram instead.
 

@@ -27,11 +27,12 @@ let
   #   name             - Label shown in logs and alerts (optional)
   #   project          - `agy --project <name>` (set to null to omit `--project`)
   #   workingDir       - Working directory for `agy`
+  #   addDirs          - Optional list of extra directories passed via `--add-dir`
   #   model            - `agy --model <name>`
   #   timeout          - `agy --print-timeout <duration>`
   #   skill            - Optional skill name (used in the default prompt if `prompt` is omitted)
   #   prompt           - Optional custom instruction for new threads (overrides default skill prompt)
-  #   attachmentPrompt - Optional instruction added when a new message includes an attachment
+  #   attachmentPrompt - Optional instruction added whenever a message includes an attachment
   rooms = {
     "!XbxrJvuAc6CdCKXyzP84RlNepL6za0kAlxD1-2LLeQU" = {
       name = "Knowledgebase Input";
@@ -47,6 +48,24 @@ let
         "Copy or move this file into the knowledgebase and embed or link it in the"
         "target daily note or list entry."
       ];
+    };
+
+    "!jFAS6kMqOnUPiAO8GW5Az4AvV_V-dNVaX7SFcZ_oJoQ" = {
+      name = "Kleinanzeigen";
+      project = "Kleinanzeigen";
+      workingDir = "/home/kay/workspace/Kleinanzeigen";
+      addDirs = [ "/home/kay/knowledgebase" ];
+      skill = "kleinanzeigen";
+      timeout = "10m";
+      prompt = ''
+        Use the `kleinanzeigen` skill in Mode B (Product Subsession) directly — do NOT spawn a child conversation via `spawn_product_session.py`, because this Matrix thread already is the product's dedicated session.
+        Create or reuse `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/`, keep originals in `raw/`, classically edit photos with `.agents/skills/kleinanzeigen/scripts/process_photos.py` (never AI-alter the item), research German used-market prices, write `Anzeige.md`, copy edited photos to `/home/kay/knowledgebase/attachments/`, create/update the sell-item note under `/home/kay/knowledgebase/10 Projects/Active/Sell Stuff/` (`status: Prepared`), and log to `/home/kay/knowledgebase/_Meta/log.md`.
+        If follow-up messages in this thread add more photos or corrections, copy new photos into the same product folder's `raw/`, process them, and update `Anzeige.md` and the Knowledgebase note accordingly.
+        Reply in concise plain German text suitable for Matrix (no Markdown file:// or conversation:// links): include recommended VB price, realistic range, copy-paste title, open checklist items, and the workspace/Knowledgebase paths.
+      '';
+      attachmentPrompt = ''
+        Copy this staged photo immediately into `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/raw/` (do not rely on the temporary Matrix media path, which expires after 24h), then process it classically with `process_photos.py` and export the Knowledgebase copy to `/home/kay/knowledgebase/attachments/<kebab-slug>-NN.jpg`.
+      '';
     };
   };
 

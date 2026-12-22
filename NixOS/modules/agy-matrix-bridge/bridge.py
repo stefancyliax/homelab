@@ -48,6 +48,7 @@ class RoomRoute:
     model: str
     timeout: str
     subprocess_timeout: float
+    add_dirs: tuple[Path, ...] = ()
     skill: str | None = None
     prompt: str | None = None
     attachment_prompt: str | None = None
@@ -58,6 +59,19 @@ def _opt_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _parse_add_dirs(value: Any, *, field_label: str) -> tuple[Path, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise RuntimeError(f"Invalid {field_label}: expected a list of directory paths")
+    dirs: list[Path] = []
+    for item in value:
+        path_str = _opt_str(item)
+        if path_str:
+            dirs.append(Path(path_str))
+    return tuple(dirs)
 
 
 def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
@@ -87,6 +101,9 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
         working_dir = Path(_opt_str(spec.get("workingDir")) or default_working_dir)
         model = _opt_str(spec.get("model")) or default_model
         timeout = _opt_str(spec.get("timeout")) or default_timeout
+        add_dirs = _parse_add_dirs(
+            spec.get("addDirs"), field_label=f"addDirs for {room_key} in {routes_file}"
+        )
         routes[room_key] = RoomRoute(
             room_id=room_key,
             name=_opt_str(spec.get("name")) or room_key,
@@ -95,6 +112,7 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
             model=model,
             timeout=timeout,
             subprocess_timeout=parse_duration_seconds(timeout, default=300.0) + 60.0,
+            add_dirs=add_dirs,
             skill=_opt_str(spec.get("skill")),
             prompt=_opt_str(spec.get("prompt")),
             attachment_prompt=_opt_str(spec.get("attachmentPrompt")),
@@ -439,7 +457,7 @@ def build_prompt(
             lines.append(f"- MIME type: {attachment_mime}")
         if attachment_size is not None:
             lines.append(f"- Size: {attachment_size} bytes")
-        if not is_followup and route.attachment_prompt:
+        if route.attachment_prompt:
             lines.append(route.attachment_prompt)
 
     lines.append("")
@@ -697,6 +715,8 @@ class MatrixBridge:
                 str(self.config.media_dir),
             ]
         )
+        for extra_dir in route.add_dirs:
+            cmd.extend(["--add-dir", str(extra_dir)])
         if conversation_id:
             cmd.extend(["--conversation", conversation_id])
         cmd.extend(["-p", prompt])
