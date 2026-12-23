@@ -94,7 +94,7 @@ let
       project = "Homelab";
       workingDir = "/home/kay/workspace/homelab";
       addDirs = [ "/home/kay/.local/state/homelab-log-review" ];
-      model = "gemini-helium-medium";
+      model = "gemini-4-neon-medium";
       timeout = "10m";
       skill = "homelab-log-review";
       prompt = ''

@@ -15,12 +15,15 @@ Use this skill for the daily homelab log review on `agent-node` and for interact
 2. **Use Executor's `homelab-logs` tools exclusively for log queries:**
    - Query Loki through Executor (`tools["homelab-logs"].detectAnomalies`, `summary`, `queryLogs`, `queryRaw`, `labels`, `labelValues`, `health`).
    - Do NOT `curl` Loki directly.
-3. **Prioritize genuinely NEW, SPIKING, and WEIRD behavior — suppress regular baseline faults:**
-   - Combine three layers of noise filtering:
-     1. **7-day Loki pattern novelty** (`detectAnomalies`) — automatically separates `newPatterns` and `spikingPatterns` from steady `recurringPatterns` (even inside noisy containers).
-     2. **90-day persistent local baseline & quick-mutes** (`homelab-log-baseline ingest`) — remembers infrequent/monthly patterns beyond Loki's 14-day retention (`known_periodic`) and suppresses patterns muted via Matrix (`muted`).
-     3. **Repo known-noise rules** (`.agents/skills/homelab-log-review/known-noise.md`) — documented expected behaviors (e.g., offline `gpu-worker` / `nuc`, NixOS `dbus-broker` reloads).
-   - Do NOT alert on `recurring`, `known_periodic`, `muted`, or `known-noise.md` patterns unless a known noise source changes its error message or explodes abnormally (>5× baseline).
+3. **Be ruthless about signal over noise — only report genuinely weird, persistent, or actionable issues:**
+   - Filter through all three layers:
+     1. **7-day Loki pattern novelty** (`detectAnomalies`) — separates `newPatterns` and `spikingPatterns` from steady `recurringPatterns`.
+     2. **90-day persistent local baseline & quick-mutes** (`homelab-log-baseline ingest`) — downgrades periodic patterns (`known_periodic`) and suppresses local mutes (`muted`).
+     3. **Repo known-noise rules** (`.agents/skills/homelab-log-review/known-noise.md`) — always skip patterns documented there.
+   - **Collapse incidents by root cause, NEVER list individual log lines:**
+     - If one service restart or outage triggers 10 related lines (retries, tracebacks, `connection refused` in Caddy, DB-closed warnings during shutdown) within the same ~2-minute window, correlate their timestamps and treat them as **one** event.
+     - If a container/stack restart recovered cleanly on its own (e.g. a Dockhand or Comin deploy), **omit it from alerts** (you may mention it in 4 words in the Summary line if relevant).
+   - **Ignore low-value one-off warnings** (`infrequentPatterns` or single isolated warnings) unless they point to data loss, disk/filesystem errors, OOM kills, security/auth anomalies, or a broken service.
 4. **Always write reports and replies in concise English** formatted cleanly for Matrix (no `file://` or `conversation://` links; use plain repo paths like `NixOS/common.nix`).
 
 ## Expected Node Fleet
@@ -39,44 +42,35 @@ Use `docs/architecture.md` as the source of truth if the fleet changes. Currentl
 1. **Run per-source anomaly detection + host overview:**
    - Call `tools["homelab-logs"].detectAnomalies` with the exact `[start, end]` window and `baselineDays: 7`.
    - Call `tools["homelab-logs"].summary` with the same `[start, end]` and `baselineDays: 7` for total log volume and host coverage.
-   - Check `activeHosts` and `silentHostsFromBaseline`. Flag any **always-on node** that stopped reporting logs. Note whether `gpu-worker` was online during the window.
+   - Flag any **always-on node** missing from `activeHosts`. Note whether `gpu-worker` was online.
 2. **Ingest into the 90-day local baseline & apply local mutes:**
-   - Pipe the JSON output of `detectAnomalies` into:
-     ```bash
-     homelab-log-baseline ingest --date YYYY-MM-DD <<'EOF'
-     <detectAnomalies JSON>
-     EOF
-     ```
-     (Or write to a temporary file under `/tmp` and pass `--input /tmp/...`, then remove the temp file.)
-   - Use the re-classified output (`newPatterns`, `spikingPatterns`, `infrequentPatterns`) as your primary signal; `recurringSummary`, `knownPeriodicSummary`, and `mutedSummary` are already handled baseline noise.
-3. **Apply `known-noise.md` and drill into real anomalies:**
-   - Read `.agents/skills/homelab-log-review/known-noise.md`. Filter out any remaining documented benign noise.
-   - For real `newPatterns` or `spikingPatterns`, drill in with `tools["homelab-logs"].queryLogs` (`deduplicate: false`, `severity: "all"` around `firstSeen`..`lastSeen`) if needed to understand root cause.
+   - Pipe the `detectAnomalies` JSON into `homelab-log-baseline ingest --date YYYY-MM-DD` (via stdin or a temp file in `/tmp` removed afterwards).
+   - Focus ONLY on `newPatterns` and `spikingPatterns` (ignore `recurringSummary`, `knownPeriodicSummary`, `mutedSummary`, and routine `infrequentPatterns`).
+3. **Apply `known-noise.md`, correlate timestamps, and verify root cause:**
+   - Read `.agents/skills/homelab-log-review/known-noise.md` and drop every matching pattern.
+   - Check `firstSeen`/`lastSeen` across services: if multiple errors cluster in the exact same 1–2 minute window of a stack restart and do not recur afterwards, treat them as a single clean restart rather than an active failure.
+   - For genuine remaining anomalies, drill in briefly with `queryLogs` (`deduplicate: false`) and check `docs/` or service configs to confirm root cause and impact.
 4. **Check for high-impact non-error anomalies:**
-   - Run a quick `queryLogs` (`severity: "all"`, `job: "systemd-journal"`, `search: "Failed with result|oom-kill|Out of memory|segfault|I/O error|BTRFS error|XFS.*error|corrupt|read-only file system"`) for the `[start, end]` window.
-5. **Correlate with repo context:**
-   - Briefly check relevant files in `docs/`, `*-stack/docker-compose.yml`, or `NixOS/` to explain impact and suggest concrete next steps.
+   - Run one targeted `queryLogs` (`severity: "all"`, `job: "systemd-journal"`, `search: "Failed with result|oom-kill|Out of memory|segfault|I/O error|BTRFS error|XFS.*error|corrupt|read-only file system"`) for `[start, end]`.
 
 ## Report Format (Daily Scheduled Run)
 
-Keep the report crisp, high-signal, and scannable on mobile (Element / Element X):
+Keep every report **short and scannable in 10 seconds on a phone** (target under ~15–20 lines total):
 
-- **When weird/new/spiking anomalies are found:**
+- **Hard cap:** Maximum **5 bullets** in `Critical / Action Needed` and **5 bullets** in `Watch / Unusual`. One bullet per root-cause incident (never multiple bullets for the same failure). If more minor items remain, add a single line: `(+ N minor items — reply to inspect)`.
+- **When genuinely weird/actionable anomalies are found:**
   - Header:
-    - `🔴 Homelab Log Review (YYYY-MM-DD)` if there is any critical/actionable failure (crash loop, failed service/backup/Comin, silent always-on node, disk/OOM/auth issue, new unhandled app exception).
-    - `🟡 Homelab Log Review (YYYY-MM-DD)` if there are only watch/unusual items (new warnings, non-critical spikes).
+    - `🔴 Homelab Log Review (YYYY-MM-DD)` — critical/actionable failure (crash loop, failed service/backup/Comin, silent always-on node, disk/OOM/auth issue, ongoing unhandled app exceptions).
+    - `🟡 Homelab Log Review (YYYY-MM-DD)` — watch items only (unexplained spikes or persistent new warnings).
   - Sections (omit empty sections):
-    - `### Critical / Action Needed` — bullet per issue: `host / source` (`NEW` or `SPIKE xN vs avg M`, `[sig:<signatureId>]`), concise root cause, short sample/clue, and suggested next step.
-    - `### Watch / Unusual` — bullet per unusual new/spiking warning with `[sig:<signatureId>]`.
-    - `### Summary` — 2–3 compact bullets: scanned window, active hosts count (and whether `gpu-worker` was online), total lines / errors / warnings, and counts of auto-filtered baseline patterns (`N` recurring, `M` muted, `K` known-noise).
-  - Footer: `Reply in this thread to dig deeper or mute a recurring pattern (e.g. "mute <sig>" or "ignore #2").`
+    - `### Critical / Action Needed` — concise bullet: **`host / source`** (`NEW` or `SPIKE xN vs avg M`, `[sig:<signatureId>]`): 1-sentence root cause + concrete next step.
+    - `### Watch / Unusual` — concise bullet with `[sig:<signatureId>]`: 1-sentence summary.
+    - `### Summary` — 1–2 compact lines: window, active hosts count, total lines, and auto-filtered counts (`N` recurring, `M` muted, `K` known-noise).
+  - Footer: `Reply in thread to dig deeper or mute (e.g. "mute <sig>").`
 
 - **When nothing weird is found (quiet day):**
   - Header: `✅ Homelab Log Review (YYYY-MM-DD) — All clear`
-  - 3–4 short bullets:
-    - Window scanned and active hosts count (confirming all always-on nodes reported).
-    - Total log volume, errors, and warnings — confirming zero new or spiking anomalies after baseline & mute filtering.
-    - Brief 1-line breakdown of baseline patterns filtered (`N` recurring, `M` muted, `K` known-noise).
+  - 2–3 short bullets: window & all always-on hosts reporting, total lines scanned, and 1-line summary of filtered baseline noise.
 
 ## Interactive Follow-Ups (Matrix Thread Replies)
 
@@ -85,11 +79,11 @@ When answering a follow-up message in the `Homelab Logs` Matrix room:
 - **Quick-muting recurring noise:** When the user says a pattern is expected and should be ignored (e.g. *"mute e8980d9c3110, expected during uploads"* or *"ignore that authelia timeout"*), run:
   - By signature ID (preferred):
     `homelab-log-baseline mute --signature-id <12-char-id> --reason "<short reason>"`
-  - Or by source + regex (when muting a broader family of messages):
+  - Or by source + regex:
     `homelab-log-baseline mute --host <host> --source <source> --regex "<pattern>" --reason "<short reason>"`
   - Confirm the created mute ID (`mute-N`) in your reply.
 - **Managing mutes / baseline:**
-  - List mutes: `homelab-log-baseline list-mutes`
-  - Unmute: `homelab-log-baseline unmute --id mute-N` (or `--signature-id <id>`)
-  - Baseline stats: `homelab-log-baseline status`
-- **Permanent repo edits:** Remember `/home/kay/workspace/homelab` is read-only here; if a pattern should also be documented in `known-noise.md` or fixed in config, note that it can be raised as an issue in the `Homelab` room.
+  - `homelab-log-baseline list-mutes`
+  - `homelab-log-baseline unmute --id mute-N` (or `--signature-id <id>`)
+  - `homelab-log-baseline status`
+- **Permanent repo edits:** Remember `/home/kay/workspace/homelab` is read-only here; if a pattern should also be added to `known-noise.md` or fixed in config, note that it can be raised as an issue in the `Homelab` room.

@@ -49,7 +49,7 @@ in
     environment = {
       AGY_BIN = "/home/kay/.local/bin/agy";
       AGY_PROJECT = "Homelab";
-      AGY_MODEL = "gemini-helium-medium";
+      AGY_MODEL = "gemini-4-neon-medium";
       AGY_TIMEOUT = "10m";
       WORK_DIR = repoDir;
       STATE_DIR = stateDir;

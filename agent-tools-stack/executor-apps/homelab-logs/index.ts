@@ -137,6 +137,17 @@ function severityFilterExpr(severity: string): string {
   throw new Error(`Invalid severity ${JSON.stringify(severity)}. Use "error", "warning", "error_or_warning", or "all".`);
 }
 
+function isTracebackNoiseLine(line: string): boolean {
+  const t = line.trim();
+  return (
+    t === "Traceback (most recent call last):" ||
+    /^File ".*", line \d+/.test(t) ||
+    /^raise\s+\S+/.test(t) ||
+    /^During handling of the above exception/.test(t) ||
+    /^The above exception was the direct cause/.test(t)
+  );
+}
+
 function normalizeLineForGrouping(line: string): string {
   return line
     .trim()
@@ -144,8 +155,9 @@ function normalizeLineForGrouping(line: string): string {
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g, "<ts>")
     // UUIDs
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<uuid>")
-    // Synapse sync tokens and request IDs (e.g. GET-34933, POST-35514, s375_68681_44_196_...)
+    // Synapse sync tokens, txn hex suffixes, and request IDs
     .replace(/\b(?:GET|POST|PUT|DELETE|PATCH|HEAD)-\d+\b/g, "<req>")
+    .replace(/\{([a-z0-9_]+)-[0-9a-f]{1,8}\}/gi, "{$1-<hex>}")
     .replace(/\bs\d+(?:_\d+){3,}\b/g, "<sync_tok>")
     .replace(/pos=\d+(?:%2F|\/)<sync_tok>/gi, "pos=<sync_tok>")
     // Hex pointers & long hex/commit/store hashes
@@ -154,9 +166,12 @@ function normalizeLineForGrouping(line: string): string {
     .replace(/\b[0-9a-f]{12,}\b/gi, "<id>")
     // IPv4 + optional port
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "<ip>")
-    // Common variable JSON/KV telemetry fields
+    // Common variable JSON/KV telemetry and retry/batch counters
     .replace(/"(?:ts|duration|remote_port|Content-Length)"\s*:\s*(?:"[^"]*"|\d+(?:\.\d+)?)/g, '"<meta>":<num>')
     .replace(/\b(document_id|document|page|age|stage_age|pid|port|attempt)=\d+/gi, "$1=<num>")
+    .replace(/\battempt\s+\d+(?:\/\d+)?\b/gi, "attempt <n>")
+    .replace(/\b\d+\/\d+\s+chunks\b/gi, "<n>/<n> chunks")
+    .replace(/\bfor\s+\d+\s+memor(?:y|ies)\b/gi, "for <n> memories")
     .replace(/\bdocument \d+\b/gi, "document <num>")
     .replace(/\b\d+(?:\.\d+)?(?:ms|us|µs|ns|s|m|B|KB|MB|GB)\b/g, "<num>")
     .replace(/\b\d+\.\d+\b/g, "<num>")
@@ -926,6 +941,7 @@ const detectAnomalies = query(
 
       const baseBySig = new Map<string, { count: number; days: Set<string>; perDay: Map<string, number> }>();
       for (const e of baseEntries) {
+        if (isTracebackNoiseLine(e.line)) continue;
         const pat = normalizeLineForGrouping(e.line);
         let rec = baseBySig.get(pat);
         if (!rec) {
@@ -942,6 +958,7 @@ const detectAnomalies = query(
         { level: string; count: number; firstSeen: string; lastSeen: string; sample: string }
       >();
       for (const e of curEntries) {
+        if (isTracebackNoiseLine(e.line)) continue;
         const pat = normalizeLineForGrouping(e.line);
         const existing = curBySig.get(pat);
         if (!existing) {

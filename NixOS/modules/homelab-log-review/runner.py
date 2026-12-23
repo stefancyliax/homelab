@@ -77,8 +77,8 @@ class Config:
         return cls(
             agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
             agy_project=project_raw or None,
-            agy_model=os.environ.get("AGY_MODEL", "gemini-helium-medium").strip()
-            or "gemini-helium-medium",
+            agy_model=os.environ.get("AGY_MODEL", "gemini-4-neon-medium").strip()
+            or "gemini-4-neon-medium",
             agy_timeout=timeout_str,
             subprocess_timeout=parse_duration_seconds(timeout_str, default=600.0) + 120.0,
             work_dir=Path(os.environ.get("WORK_DIR", "/home/kay/workspace/homelab")),
