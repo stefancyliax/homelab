@@ -24,7 +24,7 @@ Runs the control plane and the light application VMs. See [proxmox-setup.md](pro
 | RAM | 48 GB (32 GB + 16 GB) |
 | Storage | NVMe SSD (Proxmox and VM disks), SATA SSD (Garage data, passed through to `agent-tools-node`); HDDs: 6 TB, 2 TB, 1 TB (9 TB total, carrying some existing data) |
 
-The NAS box: a standalone Proxmox host that holds the HDDs and runs the storage, media and compute-heavy VMs. The NAS shares themselves are 🔲 planned as the [`storage-node`](#storage-node-nixos-vm) VM. Not clustered with `phil` — see [proxmox-setup.md](proxmox-setup.md#multi-host-management).
+The NAS box: a standalone Proxmox host that holds the HDDs and runs the storage, media and compute-heavy VMs. The NAS shares themselves are 🔲 planned on the [`storage-node`](#storage-node-nixos-vm) VM, which already has the 6 TB and 2 TB disks. Not clustered with `phil` — see [proxmox-setup.md](proxmox-setup.md#multi-host-management).
 
 ### GPU Worker (Physical Node)
 
@@ -102,7 +102,7 @@ Guests are spread over two standalone Proxmox hosts. Each VM is isolated to sepa
 | `frigate-node` | `phil` | NixOS VM (🔲 planned: Iris Xe + dedicated SSD passthrough) | ✅ Running |
 | Proxmox Datacenter Manager | `phil` | Appliance VM | ✅ Running |
 | `work-tools-node` | `phil` | NixOS VM | ✅ Running |
-| `storage-node` | `vault` | NixOS VM with the UHD 770 passed through (🔲 planned: HDD passthrough) | ✅ Running |
+| `storage-node` | `vault` | NixOS VM with the UHD 770 and the 6 TB and 2 TB HDDs passed through (🔲 planned: 1 TB HDD) | ✅ Running |
 | `runner-node` | `vault` | NixOS VM | ✅ Running |
 | `agent-node` | `vault` | NixOS VM | ✅ Running — 🔲 planned to supersede `hermes-node` |
 | `agent-tools-node` | `vault` | NixOS VM | ✅ Running |
@@ -163,7 +163,7 @@ The runner lives on `runner-node` on `vault`, declared in the flake (`services.g
 
 #### Storage Node (NixOS VM)
 
-**Status:** ✅ Running on `vault`, with NextExplorer and the UHD 770 passed through (see [proxmox-setup.md](proxmox-setup.md#igpu-passthrough)). 🔲 Planned: disk passthrough and the remaining services below.
+**Status:** ✅ Running on `vault`, with Jellyfin, NextExplorer and the scanner service. The UHD 770 (see [proxmox-setup.md](proxmox-setup.md#igpu-passthrough)) and the 6 TB and 2 TB HDDs are passed through. 🔲 Planned: the 1 TB HDD, the Samba/NFS shares and BamBuddy.
 
 Managed NixOS rather than Unraid: with a 6 TB + 2 TB + 1 TB set, any parity scheme (Unraid or SnapRAID) needs the 6 TB disk as parity and leaves only 3 TB usable, so Unraid's mixed-size array brings no benefit here.
 
@@ -308,7 +308,7 @@ Runs [Frigate](https://frigate.video/) as its own Docker Compose stack (`frigate
 
 #### Agent Node (NixOS VM)
 
-**Status:** ✅ Running on `vault` as a bare VM. 🔲 Planned: the setup described below.
+**Status:** ✅ Running on `vault`, with Antigravity, the Matrix bridge, the GitHub issue worker, Obsidian Sync and the knowledge base timers. 🚧 In progress: Claude Code (login and always-on Remote Control) and the Hermes move from `hermes-node`. 🔲 Planned: the connections to Hindsight and the shared browser, the Obsidian tag watcher and herdr desktop access.
 
 Home of the AI agents and the knowledge base; supersedes `hermes-node`. Nobody works on the node in a shell. The three agents run all the time and are reached from the phone or the laptop:
 

@@ -60,6 +60,14 @@
         href: https://artifacts.home.stefancyliax.de/nuc-setup.html
         icon: mdi-checkbox-marked-outline
         description: Checklist for bringing the NUC into the homelab
+    - Homelab Status:
+        href: https://artifacts.home.stefancyliax.de/homelab-status.html
+        icon: mdi-map-check-outline
+        description: Map of what is live and what is still planned
+    - Homelab Map:
+        href: https://artifacts.home.stefancyliax.de/homelab-map.html
+        icon: mdi-sitemap-outline
+        description: Interactive blueprint of implemented vs. planned homelab
 
 - Applications:
     - Home Assistant:
