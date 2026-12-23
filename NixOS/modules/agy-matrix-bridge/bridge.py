@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import hashlib
 import html
 import json
 import logging
@@ -444,6 +445,7 @@ def build_prompt(
     attachment_name: str | None = None,
     attachment_mime: str | None = None,
     attachment_size: int | None = None,
+    parent_context: str | None = None,
 ) -> str:
     lines: list[str] = []
     if is_followup:
@@ -460,6 +462,10 @@ def build_prompt(
         lines.append("")
         lines.append(f"- Timestamp: {timestamp_iso}")
         lines.append(f"- Source: Matrix ({msg_kind})")
+        if parent_context:
+            lines.append("")
+            lines.append("Parent Matrix message this reply refers to:")
+            lines.append(parent_context[:4000])
 
     if transcript is not None:
         lines.append("")
@@ -823,6 +829,47 @@ class MatrixBridge:
         except Exception as exc:
             LOG.warning("Failed to send notice to %s: %s", room_id, exc)
 
+    def load_external_thread_conversation(self, room_id: str, thread_root: str) -> str | None:
+        """Read an optional handoff file written by scheduled jobs (e.g. homelab-log-review)."""
+        seed_dir = self.config.state_dir / "external_threads"
+        if not seed_dir.is_dir():
+            return None
+        key_hash = hashlib.sha256(f"{room_id}:{thread_root}".encode("utf-8")).hexdigest()[:32]
+        seed_file = seed_dir / f"{key_hash}.json"
+        if not seed_file.is_file():
+            return None
+        try:
+            data = json.loads(seed_file.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and data.get("room_id") == room_id
+                and data.get("event_id") == thread_root
+                and isinstance(data.get("conversation_id"), str)
+                and data["conversation_id"].strip()
+            ):
+                return data["conversation_id"].strip()
+        except Exception as exc:
+            LOG.warning("Failed to read external thread seed %s: %s", seed_file, exc)
+        return None
+
+    async def fetch_event_body(self, room_id: str, event_id: str) -> str | None:
+        """Best-effort fetch of a parent Matrix event's text body for context on unmapped replies."""
+        r_enc = urllib.parse.quote(room_id, safe="")
+        e_enc = urllib.parse.quote(event_id, safe="")
+        try:
+            resp = await self.http.get(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/event/{e_enc}")
+            )
+            if resp.status_code != 200:
+                return None
+            content = resp.json().get("content")
+            if isinstance(content, dict) and isinstance(content.get("body"), str):
+                body = content["body"].strip()
+                return body or None
+        except Exception as exc:
+            LOG.debug("Failed to fetch parent event %s in %s: %s", event_id, room_id, exc)
+        return None
+
     async def download_mxc(self, mxc_url: str) -> bytes:
         server, media_id = parse_mxc_url(mxc_url)
         s_enc = urllib.parse.quote(server, safe="")
@@ -966,6 +1013,8 @@ class MatrixBridge:
         route_name = route.name if route is not None else room_id
         thread_root = self.state.resolve_thread_root(room_id, event_id, content)
         existing_conv_id = self.state.get_conversation_id(room_id, thread_root)
+        if existing_conv_id is None and thread_root != event_id:
+            existing_conv_id = self.load_external_thread_conversation(room_id, thread_root)
 
         origin_ts = event.get("origin_server_ts")
         if isinstance(origin_ts, (int, float)):
@@ -1039,6 +1088,10 @@ class MatrixBridge:
             else:
                 return
 
+            parent_context: str | None = None
+            if existing_conv_id is None and thread_root != event_id:
+                parent_context = await self.fetch_event_body(room_id, thread_root)
+
             prompt = build_prompt(
                 route=route,
                 is_followup=existing_conv_id is not None,
@@ -1050,6 +1103,7 @@ class MatrixBridge:
                 attachment_name=attachment_name,
                 attachment_mime=attachment_mime,
                 attachment_size=attachment_size,
+                parent_context=parent_context,
             )
 
             try:
@@ -1061,6 +1115,8 @@ class MatrixBridge:
                         existing_conv_id,
                         exc,
                     )
+                    if parent_context is None and thread_root != event_id:
+                        parent_context = await self.fetch_event_body(room_id, thread_root)
                     fresh_prompt = build_prompt(
                         route=route,
                         is_followup=False,
@@ -1072,6 +1128,7 @@ class MatrixBridge:
                         attachment_name=attachment_name,
                         attachment_mime=attachment_mime,
                         attachment_size=attachment_size,
+                        parent_context=parent_context,
                     )
                     result = await self.run_agy(route, fresh_prompt, None)
                 else:

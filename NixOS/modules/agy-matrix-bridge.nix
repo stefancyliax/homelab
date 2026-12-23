@@ -88,6 +88,24 @@ let
         Inspect this attached screenshot/file/document and incorporate all relevant technical details or requirements into the GitHub issue context (do not copy temporary files into the homelab git repo).
       '';
     };
+
+    "!QSnQwyHnp4pJsqqR85ABIU4vRUoXvLq1i-S58dnZspQ" = {
+      name = "Homelab Logs";
+      project = "Homelab";
+      workingDir = "/home/kay/workspace/homelab";
+      addDirs = [ "/home/kay/.local/state/homelab-log-review" ];
+      model = "gemini-helium-medium";
+      timeout = "10m";
+      skill = "homelab-log-review";
+      prompt = ''
+        Use the `homelab-log-review` skill in `/home/kay/workspace/homelab`.
+        Stay strictly read-only on `/home/kay/workspace/homelab` (never edit, create, or delete files in the git repo, and never commit or push).
+        Query Loki exclusively through Executor's `homelab-logs` tools (`detectAnomalies`, `summary`, `queryLogs`, `queryRaw`, `labels`, `labelValues`, `health`) — never curl Loki directly.
+        You may manage local mutes and inspect the 90-day baseline under `/home/kay/.local/state/homelab-log-review` using the `homelab-log-baseline` CLI (`mute`, `unmute`, `list-mutes`, `status`) whenever the user asks to mute/ignore/unmute a recurring pattern or inspect the learned baseline.
+        Consult `.agents/skills/homelab-log-review/known-noise.md` and correlate findings with `docs/` and stack/NixOS configs in the repo.
+        Reply in concise English formatted cleanly for Matrix (no Markdown `file://` or `conversation://` links).
+      '';
+    };
   };
 
   routesFile = pkgs.writeText "agy-matrix-bridge-routes.json" (
