@@ -151,14 +151,14 @@ in
   documentation.doc.enable = false;
 
   # ── kay: the agents' shared user ────────────────────────────────────────────────────
-  # Hermes, Claude Code and Antigravity all run as kay, so they share the workspace
+  # Hermes and Antigravity both run as kay, so they share the workspace
   # checkouts (~/workspace), the Obsidian vault and the credentials in kay's home. stefan
   # stays the admin account; kay gets neither sudo nor docker, only what the agents need.
   # kay's primary group is its own private group `kay`, with no other members.
   users.groups.kay = { };
   users.users.kay = {
     isNormalUser = true;
-    description = "Agents (Hermes, Claude Code, Antigravity)";
+    description = "Agents (Hermes, Antigravity)";
     group = "kay";
     home = "/home/kay";
     hashedPassword = "!";
@@ -188,14 +188,10 @@ in
 
   # ── Agent tooling ───────────────────────────────────────────────────────────────────
   # The dev tools for the agents (nix-ld, node, python, ...) come from modules/hermes.nix.
-  # Claude Code comes from its own nixos-unstable input (nixpkgs-claude): it ships new
-  # versions far more often than the stable channel picks them up, and can't self-update
-  # from the Nix store. Bump with `nix flake update nixpkgs-claude`.
   # No herdr package: the herdr desktop app brings its own backend (herdr-core).
   environment.systemPackages = [
-    pkgs-claude.claude-code
     # Obsidian Sync without the desktop app (`ob` CLI). Only in nixos-unstable so far,
-    # so it comes from nixpkgs-claude too.
+    # so it comes from the nixpkgs-claude input. Bump with `nix flake update nixpkgs-claude`.
     pkgs-claude.obsidian-headless
   ];
 
