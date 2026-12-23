@@ -14,7 +14,7 @@ let
   defaults = {
     project = "Knowledgebase";
     workingDir = "/home/kay/knowledgebase";
-    model = "gemini-4-hydrogen-medium";
+    model = "gemini-helium-medium";
     timeout = "5m";
   };
 

@@ -82,7 +82,7 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
     defaults = raw.get("defaults") if isinstance(raw.get("defaults"), dict) else {}
     default_project = _opt_str(defaults.get("project")) if "project" in defaults else "Knowledgebase"
     default_working_dir = _opt_str(defaults.get("workingDir")) or "/home/kay/knowledgebase"
-    default_model = _opt_str(defaults.get("model")) or "gemini-4-hydrogen-medium"
+    default_model = _opt_str(defaults.get("model")) or "gemini-helium-medium"
     default_timeout = _opt_str(defaults.get("timeout")) or "5m"
 
     raw_rooms = raw.get("rooms")

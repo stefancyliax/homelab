@@ -176,7 +176,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
         - [ ] Result format in the note (`#agy` → `#agy-done`, collapsed callout inline vs. linked note for larger tasks).
         - [ ] Anti-premature-trigger strategy (debounce window e.g. 30–60 s and/or placing `#agy` at the end of an instruction).
         - [ ] Notifications (errors only to `ntfy` `homelab-alerts`, or also completion pings via `ntfy`/Matrix).
-        - [ ] Model selection (default `gemini-4-hydrogen-medium` plus optional tag override such as `#agy-deep` / `#agy-pro`).
+        - [ ] Model selection (default `gemini-helium-medium` plus optional tag override such as `#agy-deep` / `#agy-pro`).
     - [ ] Homelab workspace & GitHub bot workflow (`bot-stefancyliax`, `agy-matrix-bridge` + `agy-github-worker`):
         - [x] GitHub machine-user bot account `bot-stefancyliax` created with Classic PAT (`repo` scope, no `workflow` scope), added as Write collaborator on `stefancyliax/homelab`, and `protect-main` ruleset configured (`Repository admin` bypass `Always`).
         - [x] In the repo: Agenix wiring (`secrets.nix` + `nodes/agent-node/configuration.nix` for `secrets/kay-gh-hosts.age` → `/home/kay/.config/gh/hosts.yml`), `homelab-repo-sync` timer, `Homelab` Matrix route (`gemini-4-neon-high`, `homelab-idea-to-issue`, English GitHub issues), `agy-github-worker` NixOS module & Python daemon (`modules/agy-github-worker.nix`, `worker.py`), and repo skills (`.agents/skills/homelab-idea-to-issue/`, `.agents/skills/homelab-issue-to-pr/`).
