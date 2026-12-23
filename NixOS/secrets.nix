@@ -33,6 +33,8 @@ in
   "secrets/agy-matrix-token.age".publicKeys = users ++ [ agent-node ];
   # GitHub deploy key (SSH private key, write access) for daily backups of stefancyliax/knowledgebase
   "secrets/kb-backup-deploy-key.age".publicKeys = users ++ [ agent-node ];
+  # GitHub CLI hosts.yml (`bot-stefancyliax`, Classic PAT with `repo` scope) for kay on agent-node
+  "secrets/kay-gh-hosts.age".publicKeys = users ++ [ agent-node ];
   
   # Comin deploy key, readable by the user and all systems that might run Comin
   "secrets/github-pat.age".publicKeys = users ++ systems ++ [ runner-node agent-node nuc ];

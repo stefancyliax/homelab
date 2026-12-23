@@ -177,7 +177,11 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
         - [ ] Anti-premature-trigger strategy (debounce window e.g. 30–60 s and/or placing `#agy` at the end of an instruction).
         - [ ] Notifications (errors only to `ntfy` `homelab-alerts`, or also completion pings via `ntfy`/Matrix).
         - [ ] Model selection (default `gemini-4-hydrogen-medium` plus optional tag override such as `#agy-deep` / `#agy-pro`).
-    - [ ] Repos under `/home/kay/repos`, with GitHub credentials for `kay`.
+    - [ ] Homelab workspace & GitHub bot workflow (`bot-stefancyliax`, `agy-matrix-bridge` + `agy-github-worker`):
+        - [x] GitHub machine-user bot account `bot-stefancyliax` created with Classic PAT (`repo` scope, no `workflow` scope), added as Write collaborator on `stefancyliax/homelab`, and `protect-main` ruleset configured (`Repository admin` bypass `Always`).
+        - [x] In the repo: Agenix wiring (`secrets.nix` + `nodes/agent-node/configuration.nix` for `secrets/kay-gh-hosts.age` → `/home/kay/.config/gh/hosts.yml`), `homelab-repo-sync` timer, `Homelab` Matrix route (`gemini-4-neon-high`, `homelab-idea-to-issue`), `agy-github-worker` NixOS module & Python daemon (`modules/agy-github-worker.nix`, `worker.py`), and repo skills (`.agents/skills/homelab-idea-to-issue/`, `.agents/skills/homelab-issue-to-pr/`).
+        - [ ] Encrypt `NixOS/secrets/kay-gh-hosts.age` via `agenix -e` and push so Comin deploys to `agent-node`.
+        - [ ] Clone `stefancyliax/homelab` into `/home/kay/workspace/homelab` as `kay`, configure `kay`'s Git identity (`bot-stefancyliax`) & credential helper, and verify end-to-end (Matrix → Issue with `Entropy`, Assign/`@bot-stefancyliax` → Worktree → PR with `Entropy: 0/10` & `Risk`, PR follow-up, and worktree cleanup).
     - [ ] Connect all three agents to Hindsight on `agent-tools-node`.
     - [ ] Connect all three agents to the shared Agent Browser on `agent-tools-node` via Executor (`agent-browser`).
     - [ ] Connect the herdr desktop app to the node as `kay`.

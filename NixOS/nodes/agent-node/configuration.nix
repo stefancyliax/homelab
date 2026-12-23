@@ -53,6 +53,28 @@ let
     else
       "/run/agenix/kb-backup-deploy-key";
 
+  kayGhHostsSecret = ../../secrets/kay-gh-hosts.age;
+  hasKayGhHosts = builtins.pathExists kayGhHostsSecret;
+  kayGhHostsPath = "/home/kay/.config/gh/hosts.yml";
+
+  homelabRepoSyncScript = pkgs.writeShellScript "homelab-repo-sync" ''
+    set -euo pipefail
+    REPO="/home/kay/workspace/homelab"
+    GIT="${pkgs.git}/bin/git"
+
+    if [ ! -d "$REPO/.git" ]; then
+      exit 0
+    fi
+
+    export PATH="/run/current-system/sw/bin:$PATH"
+    "$GIT" -C "$REPO" fetch origin --prune
+
+    BRANCH="$("$GIT" -C "$REPO" rev-parse --abbrev-ref HEAD)"
+    if [ "$BRANCH" = "main" ] && [ -z "$("$GIT" -C "$REPO" status --porcelain)" ]; then
+      "$GIT" -C "$REPO" merge --ff-only origin/main
+    fi
+  '';
+
   githubKnownHosts = pkgs.writeText "github-known-hosts" ''
     github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
   '';
@@ -129,9 +151,9 @@ in
   documentation.doc.enable = false;
 
   # ── kay: the agents' shared user ────────────────────────────────────────────────────
-  # Hermes, Claude Code and Antigravity all run as kay, so they share the repo checkouts
-  # (~/repos), the Obsidian vault and the credentials in kay's home. stefan stays the admin
-  # account; kay gets neither sudo nor docker, only what the agents need.
+  # Hermes, Claude Code and Antigravity all run as kay, so they share the workspace
+  # checkouts (~/workspace), the Obsidian vault and the credentials in kay's home. stefan
+  # stays the admin account; kay gets neither sudo nor docker, only what the agents need.
   # kay's primary group is its own private group `kay`, with no other members.
   users.groups.kay = { };
   users.users.kay = {
@@ -250,6 +272,34 @@ in
   systemd.timers.kb-git-backup =
     mkKbTimer "Knowledgebase: daily Git backup" "*-*-* 04:00:00";
 
+  # ── Homelab workspace read-only-safe sync ───────────────────────────────────────────
+  # Keeps /home/kay/workspace/homelab up to date with origin/main for the read-only Matrix
+  # idea room without ever touching uncommitted edits or feature branches.
+  systemd.services.homelab-repo-sync = {
+    description = "Fast-forward /home/kay/workspace/homelab when clean on main";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    unitConfig.ConditionPathExists = [
+      "/home/kay/workspace/homelab/.git"
+      kayGhHostsPath
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "kay";
+      Group = "kay";
+      WorkingDirectory = "/home/kay/workspace/homelab";
+      ExecStart = toString homelabRepoSyncScript;
+    };
+  };
+  systemd.timers.homelab-repo-sync = {
+    description = "Periodic fetch/fast-forward for /home/kay/workspace/homelab";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2m";
+      OnUnitActiveSec = "15m";
+    };
+  };
+
   # Garage S3 write key for the `artifacts` bucket: an AWS credentials file with a
   # [garage] profile, which is where the publish-s3 skill looks for it
   age.secrets = {
@@ -266,13 +316,25 @@ in
       group = "kay";
       mode = "0400";
     };
+  } // lib.optionalAttrs hasKayGhHosts {
+    kay-gh-hosts = {
+      file = kayGhHostsSecret;
+      path = kayGhHostsPath;
+      owner = "kay";
+      group = "kay";
+      mode = "0400";
+    };
   };
 
-  # Agenix creates ~/.aws as root; hand it to kay.
+  # Agenix creates ~/.aws and ~/.config/gh as root; hand them (and ~/workspace) to kay.
   # Obsidian Sync ignores dotfolders (.agents/), so vault skills live in _Meta/Skills/
   # (synced by Obsidian Sync) and are declaratively symlinked into .agents/skills here.
   systemd.tmpfiles.rules = [
     "d /home/kay/.aws 0700 kay kay -"
+    "d /home/kay/.config 0700 kay kay -"
+    "d /home/kay/.config/gh 0700 kay kay -"
+    "d /home/kay/workspace 0755 kay kay -"
+    "z /home/kay/workspace 0755 kay kay -"
     "d /home/kay/knowledgebase 0755 kay kay -"
     "d /home/kay/knowledgebase/.agents 0755 kay kay -"
     "L+ /home/kay/knowledgebase/.agents/skills - - - - ../_Meta/Skills"

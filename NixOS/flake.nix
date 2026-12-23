@@ -108,6 +108,7 @@
           ./nodes/agent-node/configuration.nix
           ./modules/hermes.nix
           ./modules/agy-matrix-bridge.nix
+          ./modules/agy-github-worker.nix
         ];
       };
 

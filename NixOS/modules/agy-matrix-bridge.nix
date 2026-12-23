@@ -67,6 +67,26 @@ let
         Copy this staged photo immediately into `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/raw/` (do not rely on the temporary Matrix media path, which expires after 24h), then process it classically with `process_photos.py` and export the Knowledgebase copy to `/home/kay/knowledgebase/attachments/<kebab-slug>-NN.jpg`.
       '';
     };
+
+    "!fQkrwlJLEGq6B-IqZpI5tiBrEGKKwyJvBY5HS5ISO7w" = {
+      name = "Homelab";
+      project = "Homelab";
+      workingDir = "/home/kay/workspace/homelab";
+      model = "gemini-4-neon-high";
+      timeout = "10m";
+      skill = "homelab-idea-to-issue";
+      prompt = ''
+        Use the `homelab-idea-to-issue` skill in `/home/kay/workspace/homelab`.
+        Stay strictly read-only on `/home/kay/workspace/homelab` (never edit files, commit, or push; only run `git pull --ff-only` if on `main` and `git status --porcelain` is empty).
+        Read relevant documentation in `docs/`, `README.md`, and affected configs, and check open GitHub issues (`gh issue list -R stefancyliax/homelab --state open --limit 50`) for duplicates or related items.
+        For any concrete idea, create a structured GitHub issue directly in `stefancyliax/homelab` including `**Entropy:** <0-10>/10 — <kurze Begründung>` at the top of the issue body (0 = alles geklärt, 10 = viele offene Fragen). Only ask clarifying questions first if the message is too vague to identify the idea; if it is a pure question rather than an idea, just answer it without creating an issue.
+        For follow-up messages in this same Matrix thread, NEVER create a duplicate issue — update the existing issue via `gh issue edit` (always recalculating and updating `Entropy`) and optionally add a brief comment.
+        Reply in concise plain German text suitable for Matrix (no Markdown file:// or conversation:// links): include the GitHub issue URL, title, `Entropy` score + rationale, key repo findings, and open questions.
+      '';
+      attachmentPrompt = ''
+        Inspect this attached screenshot/file/document and incorporate all relevant technical details or requirements into the GitHub issue context (do not copy temporary files into the homelab git repo).
+      '';
+    };
   };
 
   routesFile = pkgs.writeText "agy-matrix-bridge-routes.json" (
