@@ -205,7 +205,7 @@ The services the AI agents and workflows rely on, kept apart from the general ap
 | Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`), `chromium` + `playwright-mcp`. Shared headed Chromium with persistent profile (`chromium_config`), reached by the agents solely through Executor's `agent-browser` app (no CDP/MCP ports exposed on the LAN). See [Agent Browser](#agent-browser) |
 | pilot | To be defined |
 | Embedding Service (`google/embeddinggemma-2`) | Docker Compose (`agent-tools-stack`), `hindsight-embeddings`: llama.cpp sidecar at `10.1.23.12:8082`, used by both Hindsight instances |
-| Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`), `hindsight-llm`: llama.cpp sidecar on CPU at `10.1.23.12:8081` (32k context, Flash Attention, Q8_0 KV cache, 512-token thinking budget). Serves retain and consolidation for the private Hindsight and all LLM calls of the work instance |
+| Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`), `hindsight-llm`: llama.cpp sidecar on CPU at `10.1.23.12:8081` (32k context, Flash Attention, F16 KV cache, 512-token thinking budget). Serves retain and consolidation for the private Hindsight and all LLM calls of the work instance |
 
 **Garage** is a single node without redundancy and without backup (dev data). The service, its disk and its RPC secret are declared in `modules/garage.nix`; layout, buckets and keys live in Garage's own metadata and are set by hand on the node:
 

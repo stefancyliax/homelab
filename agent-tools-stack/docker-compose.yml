@@ -71,7 +71,7 @@ services:
       - HINDSIGHT_API_CONSOLIDATION_LLM_MODEL=gemma-4-e2b-it
       - HINDSIGHT_API_CONSOLIDATION_LLM_MAX_CONCURRENT=1
       - HINDSIGHT_API_CONSOLIDATION_LLM_TIMEOUT=1800
-      # Keep consolidation prompts short: the CPU needs about 10 minutes to read 25k tokens.
+      # Keep consolidation prompts short, so new memories don't wait long for the model's slot.
       # Each fact in a batch adds up to 4096 tokens of source facts (default batch: 8 facts).
       - HINDSIGHT_API_CONSOLIDATION_LLM_BATCH_SIZE=4
       # EmbeddingGemma 2 (768 dimensions). The prefixes are the task instructions the model
@@ -110,8 +110,8 @@ services:
       LLAMA_ARG_ALIAS: gemma-4-e2b-it
       LLAMA_ARG_CTX_SIZE: "32768"
       LLAMA_ARG_FLASH_ATTN: "on"
-      LLAMA_ARG_CACHE_TYPE_K: "q8_0"
-      LLAMA_ARG_CACHE_TYPE_V: "q8_0"
+      LLAMA_ARG_CACHE_TYPE_K: "f16"
+      LLAMA_ARG_CACHE_TYPE_V: "f16"
       LLAMA_ARG_THINK_BUDGET: "512"
       LLAMA_ARG_N_PARALLEL: "1"
       LLAMA_ARG_THREADS: "6"
