@@ -19,7 +19,7 @@ in
 
     # GitHub rejects runners that fall more than ~30 days behind the latest release, and
     # stable channels stop receiving bumps once they are EOL. The package therefore comes
-    # from its own nixos-unstable input, kept current by .github/workflows/update-runner.yml
+    # from its own nixos-unstable input, kept current by nixos-flake-updater on agent-node
     package = pkgs-runner.github-runner;
 
     # Workflows select this runner via `runs-on: [ self-hosted, nixos ]`
@@ -28,7 +28,6 @@ in
     # git, nix, bash, coreutils, tar and gzip are already on the runner's PATH
     extraPackages = with pkgs; [
       curl
-      gh # update-runner.yml opens its pull request with it
     ];
 
     serviceOverrides = {

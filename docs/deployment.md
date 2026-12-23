@@ -140,7 +140,15 @@ A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner in
 - **`dockhand-frigate.yml`**: Triggers the Dockhand webhook for `frigate-stack` changes (`docker-compose.yml`).
 - **`dockhand-agent-tools.yml`**: Triggers the Dockhand webhook for `agent-tools-stack` changes (`docker-compose.yml`).
 - **`nixos-check.yml`**: Evaluates every node (`NixOS/check-nodes.sh`, one node per process to stay within the runner's memory) on pushes and pull requests to `NixOS/**`, sending high-priority failure notifications to ntfy.
-- **`update-runner.yml`**: Weekly job that opens a pull request bumping the `nixpkgs-runner` flake input whenever a new runner version is available.
+
+### Weekly Flake Updates (`nixos-flake-updater`)
+
+Weekly NixOS flake updates are handled declaratively on `agent-node` by `NixOS/modules/nixos-flake-updater.nix` (replacing the retired `.github/workflows/update-runner.yml` workflow):
+
+- **Schedule:** Every Sunday at 08:00 `Europe/Berlin` (`Persistent = true`), running as `kay`.
+- **Scope:** Updates all lockfile inputs (`nixpkgs`, `nixpkgs-unstable`, `nixpkgs-runner`, `nixpkgs-claude`, `agenix`, `comin`) inside a temporary detached Git worktree so `/home/kay/workspace/homelab` stays clean and `chore/flake-update` never blocks `agy-github-worker`. Also checks `herdrdev/herdr` GitHub releases as a read-only FYI (without auto-editing the pinned tag in `NixOS/flake.nix`).
+- **Evidence & Risk Analysis:** Captures before/after per-node `nix eval` snapshots (kernel, `systemd`, Docker, Alloy, cAdvisor, Tailscale, Comin, Garage, Samba, Nvidia, `llama-swap`, `llama-cpp`, `github-runner`, `environment.systemPackages`, and `config.warnings`), runs `./NixOS/check-nodes.sh`, and invokes `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-flake-update/` to write an English breaking-change analysis and a `1–10` Risk assessment.
+- **Rolling PR & Notifications:** Opens or updates a single Ready-for-Review PR on `chore/flake-update` as `bot-stefancyliax` (automatically triggering `nixos-check.yml`), including failed evaluations clearly flagged as Risk `9–10` with error diagnosis. Posts a concise German summary with the Risk score and PR link to the `Homelab` Matrix room via `@agy`, and alerts `ntfy` (`homelab-alerts`) on unexpected runtime errors.
 
 ### Self-Hosted Runner
 
@@ -149,10 +157,10 @@ The runner is defined in `modules/github-runner.nix` and deployed to the `runner
 - **Registration token:** The runner is registered by hand with a one-time token from GitHub (**Settings → Actions → Runners → New self-hosted runner**), stored on the VM at `/var/lib/secrets/github-runner-token`. It expires after an hour and is therefore not kept in the repo; no admin-scoped PAT lives on the CI machine. The file must stay in place — the service compares against it on every start and is skipped while it is missing.
 - **Re-registration:** Needed after rebuilding the VM, after changing the runner's name, labels or URL, or once GitHub has removed a runner that was offline for more than 14 days. Write a fresh token to the file and restart `github-runner-homelab.service`.
 - **Runner version:** GitHub stops serving jobs to runners that are more than ~30 days behind the latest release (`Runner version ... is deprecated and cannot receive messages`). The stable channel stops receiving runner bumps once it is EOL, so the package is taken from a dedicated `nixpkgs-runner` input (`nixos-unstable`) instead of the cluster-wide `nixpkgs`.
-- **Keeping it current:** `update-runner.yml` updates that input, runs `NixOS/check-nodes.sh` and opens (or refreshes) a pull request from the `chore/update-github-runner` branch. Once merged, Comin rolls the new runner out. This requires **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** to be enabled on the repository.
+- **Keeping it current:** `nixos-flake-updater` on `agent-node` updates `nixpkgs-runner` alongside the rest of `NixOS/flake.lock` every Sunday (08:00 `Europe/Berlin`), runs `NixOS/check-nodes.sh`, and opens (or refreshes) the rolling pull request on `chore/flake-update` with the runner release notes link. Once merged, Comin rolls the new runner out.
 
-> [!WARNING]
-> The update workflow runs on the self-hosted runner itself. If its pull requests stay unmerged until GitHub deprecates the running version, the runner goes offline and can no longer open new ones — bump the input by hand in that case.
+> [!NOTE]
+> Because `nixos-flake-updater` runs on `agent-node` rather than the self-hosted runner itself, it can still open runner update PRs even if the runner goes offline — though `nixos-check.yml` won't report CI status until the runner is back.
 
 To bump the runner by hand:
 

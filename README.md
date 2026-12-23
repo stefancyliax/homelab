@@ -64,7 +64,7 @@ For full hardware specs, networking, and service placement details, see [docs/ar
 - [x] **GLM-OCR VM Migration:** Ollama node deprecated — too slow for inference. GPU Worker now handles all OCR and tagging tasks via llama-swap.
 ### Implementation
 
-- [x] **GitHub Runner:** `runner-node` runs on `vault`, declared in the flake (`modules/github-runner.nix`) and managed via Comin; runner package bumps are proposed as pull requests by `update-runner.yml`. The legacy VM on `phil` is retired. See [deployment.md](docs/deployment.md#cicd-pipeline).
+- [x] **GitHub Runner:** `runner-node` runs on `vault`, declared in the flake (`modules/github-runner.nix`) and managed via Comin; runner package bumps are proposed alongside weekly flake updates by `nixos-flake-updater` on `agent-node` (retiring `update-runner.yml`). The legacy VM on `phil` is retired. See [deployment.md](docs/deployment.md#cicd-pipeline).
 - [x] **Home Assistant Migration:** Configuration and data migrated from the legacy instance to the HAOS VM.
 - [x] **Storage Configuration:** 512 GB SSD is formatted with ext4 and mounted at `/mnt/data` on the `services-node` for application data and media.
 - [x] **GPU Worker Setup:** Provisioned with NixOS, Nvidia drivers, CUDA, and llama-swap. Functional as a dedicated AI worker. See [gpu-worker.md](docs/gpu-worker.md).
@@ -186,6 +186,8 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
         - [x] Encrypted `NixOS/secrets/kay-gh-hosts.age` via `agenix -e` (top-level `oauth_token` for `gh` CLI) and deployed via Comin to `agent-node`.
         - [x] Cloned `stefancyliax/homelab` into `/home/kay/workspace/homelab` as `kay`, configured `kay`'s Git identity (`bot-stefancyliax`) & `gh auth setup-git`, and verified `homelab-repo-sync`, `agy-matrix-bridge`, and `agy-github-worker` are active.
         - [ ] Run live end-to-end tests (Matrix → Issue with `Entropy`, Assign/`@bot-stefancyliax` → Worktree → PR with `Entropy: 0/10` & `Risk`, PR follow-up, and worktree cleanup).
+    - [x] Weekly NixOS flake updater (`nixos-flake-updater`): declarative NixOS module (`modules/nixos-flake-updater.nix`), Python orchestrator (`updater.py`), and repo skill (`.agents/skills/homelab-flake-update/`) running every Sunday at 08:00 `Europe/Berlin` as `kay` on `agent-node`. Updates all `NixOS/flake.lock` inputs in a temporary detached worktree (retiring `.github/workflows/update-runner.yml`), evaluates all nodes via `./NixOS/check-nodes.sh` and per-node version/`config.warnings` snapshots, runs `agy` (`gemini-4-neon-high`) for homelab-specific breaking-change analysis and a `1–10` Risk score, opens/updates a rolling PR on `chore/flake-update` (still opening PRs flagged Risk `9–10` on eval failure), and notifies the `Homelab` Matrix room (with `ntfy` `homelab-alerts` on crashes).
+        - [ ] Run a manual smoke test (`sudo systemctl start nixos-flake-updater.service`) on `agent-node` after Comin deploys to verify the PR, CI check, and Matrix notification end-to-end.
     - [x] Antigravity connected to Hindsight and, via Executor (`agent-browser`), to the shared Agent Browser on `agent-tools-node`.
     - [ ] Connect Hermes to Hindsight and the shared Agent Browser.
     - [ ] Connect the herdr desktop app to the node as `kay`.
@@ -259,8 +261,7 @@ homelab/
     ├── dockhand-work-tools.yml
     ├── dockhand-frigate.yml
     ├── dockhand-agent-tools.yml
-    ├── nixos-check.yml
-    └── update-runner.yml
+    └── nixos-check.yml
 ```
 
 ## Documentation

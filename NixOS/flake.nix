@@ -110,6 +110,7 @@
           ./modules/agy-matrix-bridge.nix
           ./modules/agy-github-worker.nix
           ./modules/homelab-log-review.nix
+          ./modules/nixos-flake-updater.nix
         ];
       };
 
