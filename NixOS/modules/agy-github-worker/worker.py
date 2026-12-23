@@ -628,10 +628,11 @@ class GitHubWorker:
 
         lines.append("")
         lines.append(
-            "Remember: stay strictly inside this worktree, update Entropy on every ticket update "
-            "(and set Entropy to 0/10 on the issue & PR once implemented), include Risk (0-10) on the PR, "
-            "run `./NixOS/check-nodes.sh` if `NixOS/` is modified, open Ready-for-Review PRs (never Draft), "
-            "and end your final reply with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer."
+            "Remember: stay strictly inside this worktree, write all GitHub PRs/comments/metrics in English, "
+            "update Entropy on every ticket update (and set Entropy to 0/10 on the issue & PR once implemented), "
+            "include Risk (0-10) on the PR, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, "
+            "open Ready-for-Review PRs (never Draft), and end your final reply with the required "
+            "STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (with SUMMARY in concise German for Matrix)."
         )
         return "\n".join(lines)
 
@@ -808,7 +809,7 @@ class GitHubWorker:
 
                 if not trigger.is_pr and pr_url and not item.get("issue_pr_commented"):
                     comment_lines = [
-                        f"PR erstellt: {pr_url}",
+                        f"PR opened: {pr_url}",
                         "",
                         f"- **Entropy:** {entropy or '0/10'}",
                     ]
@@ -850,7 +851,7 @@ class GitHubWorker:
             await self.add_reaction(trigger, "confused")
             await self.post_issue_comment(
                 trigger.number,
-                f"Automatisierung fehlgeschlagen: `{exc}`\n\nDetails siehe `journalctl -u agy-github-worker` / Grafana Loki.",
+                f"Automation failed: `{exc}`\n\nSee `journalctl -u agy-github-worker` / Grafana Loki for details.",
             )
             plain = (
                 f"❌ agy-github-worker Fehler bei #{trigger.number} ({trigger.title}):\n"

@@ -21,7 +21,10 @@ Use this skill when `agy-github-worker` runs inside an isolated Git worktree to 
    - `kay` has no `sudo`, no Docker socket, no SSH access to other nodes, and no Agenix private SSH key.
    - If an implementation requires creating/re-keying Agenix secrets (`agenix -e` / `agenix -r`) or manual host/Proxmox/Dockhand steps:
      - Prepare all declarative config cleanly using `builtins.pathExists` + `ConditionPathExists` guards so flake evaluation and Comin never break before the secret exists.
-     - Document every required manual step clearly under `## Manuelle Schritte` in the PR body.
+     - Document every required manual step clearly under `## Manual Steps` in the PR body.
+4. **Language convention:**
+   - Write all GitHub PR titles/bodies, issue/PR comments, clarifying questions, commit messages, and `Entropy`/`Risk` rationales in **English** (matching `docs/` and `README.md`), even if a trigger comment is in German.
+   - Keep the `SUMMARY:` line in the final footer in concise **German** (for the Matrix notification).
 
 ## Workflow
 
@@ -34,12 +37,12 @@ Use this skill when `agy-github-worker` runs inside an isolated Git worktree to 
 
 ### 2. Evaluate `Entropy` (0–10) Before Implementing
 - `Entropy` measures how many open questions remain before implementation can proceed without guessing:
-  - `0`: Alle Umsetzungsfragen sind geklärt.
-  - `1–10`: Es gibt noch echte Unklarheiten oder Entscheidungen, die nicht eindeutig aus Issue, Kommentaren und `docs/` hervorgehen.
+  - `0`: All implementation questions are resolved.
+  - `1–10`: Genuine ambiguities or decisions remain that cannot be unambiguously inferred from the issue, comments, and `docs/`.
 - **If important questions are still open (`Entropy > 0` and cannot be cleanly resolved from repo conventions/docs):**
   1. Do **NOT** guess blindly and do **NOT** open a half-baked PR.
-  2. Update the `**Entropy:** <N>/10 — <Begründung>` header in the issue body via `gh issue edit <issue-number> -R stefancyliax/homelab` (prepending it if absent).
-  3. Post concise, numbered clarifying questions in the Issue chat (or PR chat if triggered on a PR) asking `@stefancyliax` to reply with `@bot-stefancyliax`.
+  2. Update the `**Entropy:** <N>/10 — <rationale in English>` header in the issue body via `gh issue edit <issue-number> -R stefancyliax/homelab` (prepending it if absent).
+  3. Post concise, numbered clarifying questions in **English** in the Issue chat (or PR chat if triggered on a PR) asking `@stefancyliax` to reply with `@bot-stefancyliax`.
   4. Finish your final output with the structured footer below (`STATUS: NEEDS_CLARIFICATION`).
 
 ### 3. Implement & Validate (when ready)
@@ -55,28 +58,28 @@ Use this skill when `agy-github-worker` runs inside an isolated Git worktree to 
 - Push the current branch: `git push -u origin HEAD`.
 - **Update Issue `Entropy` to `0/10` (per definition once implemented):**
   - Update the `**Entropy:**` line at the top of the issue body via `gh issue edit <issue-number> -R stefancyliax/homelab`:
-    `**Entropy:** 0/10 — Alle Umsetzungsfragen geklärt und im PR #<pr-number> implementiert.`
+    `**Entropy:** 0/10 — All implementation questions resolved and implemented in PR #<pr-number>.`
 - **Calculate PR `Risk` (0–10)** (required on every PR — risk of breaking something in the homelab when merging to `main` via Comin/Dockhand):
-  - `0–2`: Reine Doku, `README.md`, Skills, Kommentare oder rein additive Nicht-Runtime-Dateien.
-  - `3–5`: Isolierter neuer Service/Stack oder optionales Modul auf einem einzelnen Nicht-Core-Node (z. B. `agent-node`, Homepage-Tile).
-  - `6–8`: Änderungen an bestehenden Services/Stacks (`services-stack`, `storage-stack`, `agent-tools-stack`, Caddy/Authelia, Monitoring) oder an einer Node-Konfiguration.
-  - `9–10`: `NixOS/common.nix`, Boot/Filesystem/Disk-Mounts, Firewall/SSH/Tailscale oder tiefgreifende Multi-Node-Änderungen.
-- **New PR (Ready-for-Review, NEVER `--draft`):**
+  - `0–2`: Pure docs, `README.md`, skills, comments, or additive non-runtime files.
+  - `3–5`: Isolated new service/stack or optional module on a single non-core node (e.g. `agent-node`, Homepage tile).
+  - `6–8`: Changes to existing services/stacks (`services-stack`, `storage-stack`, `agent-tools-stack`, Caddy/Authelia, monitoring) or an individual NixOS node config.
+  - `9–10`: `NixOS/common.nix`, boot/filesystem/disk mounts, firewall/SSH/Tailscale, or high-impact multi-node changes.
+- **New PR (Ready-for-Review, NEVER `--draft`, always in English):**
   Create via `gh pr create -R stefancyliax/homelab --base main`:
   ```markdown
   Closes #<issue-number>
 
-  **Entropy:** 0/10 — Alle Umsetzungsfragen geklärt und implementiert.
-  **Risk:** <0-10>/10 — <kurze 1-Satz-Begründung>
+  **Entropy:** 0/10 — All implementation questions resolved and implemented.
+  **Risk:** <0-10>/10 — <concise 1-sentence rationale>
 
-  ## Zusammenfassung
-  - <Wichtigste Änderungen>
+  ## Summary
+  - <Key changes>
 
-  ## Prüfungen
-  - <z. B. `./NixOS/check-nodes.sh` erfolgreich / Syntax-Checks bestanden>
+  ## Verification
+  - <e.g. `./NixOS/check-nodes.sh` passed / syntax checks passed>
 
-  ## Manuelle Schritte
-  *(Abschnitt nur aufnehmen, wenn z. B. `agenix -e` oder Proxmox-/Host-Befehle nötig sind.)*
+  ## Manual Steps
+  *(Include only when needed, e.g. `agenix -e` or Proxmox/host commands.)*
   ```
 - **PR Follow-up (`@bot-stefancyliax` comment on an existing PR):**
   - Implement requested review changes, re-run validations, commit & push to the same branch.

@@ -16,47 +16,50 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
    - Read the relevant documentation in `docs/` (`architecture.md`, `services.md`, `deployment.md`, `monitoring.md`, `proxmox-setup.md`, `backup.md`, `gpu-worker.md`, `home-assistant.md`) and `README.md` (especially open To-Dos and decisions).
    - Inspect relevant files in `NixOS/` and `*-stack/` when the idea touches concrete nodes, services, Caddy routes, Authelia SSO, monitoring, or Agenix secrets.
    - Check existing open GitHub issues (`gh issue list -R stefancyliax/homelab --state open --limit 50 --json number,title,url,labels`) to avoid duplicates and link related tickets.
-3. **Always maintain the `Entropy` metric (0–10):**
+3. **Always write GitHub issues in English:**
+   - All GitHub issue titles, bodies, comments, and `Entropy` rationales MUST be written in clear English (matching `docs/` and `README.md`), even when the incoming Matrix message is in German.
+   - Keep your Matrix chat reply in concise German plain text.
+4. **Always maintain the `Entropy` metric (0–10):**
    - `Entropy` measures how many open questions / ambiguities remain before implementation can start without further questions:
-     - `0`: Vollständig geklärt — Umsetzung kann ohne Rückfragen starten.
-     - `1–3`: Weitgehend klar — nur kleinere Details oder Defaults offen.
-     - `4–6`: Mehrere Architektur-, Platzierungs- oder Scope-Entscheidungen offen.
-     - `7–10`: Frühe Idee mit vielen offenen Fragen und Unbekannten.
+     - `0`: Everything clarified — implementation can proceed without further questions.
+     - `1–3`: Mostly clear — only minor details or defaults to confirm.
+     - `4–6`: Several architecture, placement, or scope decisions still open.
+     - `7–10`: Early idea with many open questions and unknowns.
    - Place the score at the very top of the issue body:
-     `**Entropy:** <0-10>/10 — <kurze 1-Satz-Begründung>`
+     `**Entropy:** <0-10>/10 — <concise 1-sentence rationale in English>`
    - **Recalculate and update `Entropy` on EVERY update of the ticket** (e.g. whenever a Matrix follow-up answers questions or adds new scope).
-4. **Create directly (Option A), refine on follow-ups:**
+5. **Create directly (Option A), refine on follow-ups:**
    - **New Matrix thread:** If the idea is concrete enough to capture, immediately create the GitHub issue with `gh issue create -R stefancyliax/homelab`. Only ask 1–2 brief clarifying questions first if the message is too vague to identify what the idea is about.
    - If the `idea` label exists in the repo, attach it; never fail just because a label does not exist yet.
    - **Follow-up messages in the same Matrix thread:** NEVER create a duplicate issue. Update the existing issue body via `gh issue edit <nr> -R stefancyliax/homelab` (integrating the new details and recalculating `Entropy`), and optionally add a brief `gh issue comment` noting what changed.
    - If the incoming message duplicates an existing open issue, say so clearly and ask whether to update/comment on the existing issue instead.
    - If the incoming message is a pure factual question about the homelab (not an idea/task), answer it directly from `docs/` and configs without creating an issue.
 
-## GitHub Issue Template (German)
+## GitHub Issue Template (Always English)
 
 ```markdown
-**Entropy:** <0-10>/10 — <kurze 1-Satz-Begründung>
+**Entropy:** <0-10>/10 — <concise 1-sentence rationale>
 
-## Idee / Ziel
-<Klare Zusammenfassung der Idee und des gewünschten Nutzens.>
+## Idea / Goal
+<Clear summary of the idea and desired outcome.>
 
-## Homelab-Kontext
-- **Betroffene Nodes / Stacks:** <z. B. `agent-tools-node` (`vault`), `infra-stack` (`phil`), ...>
-- **Relevante Dateien & Doku:** <exakte Pfade wie `docs/architecture.md`, `NixOS/modules/...`, `...-stack/docker-compose.yml`>
-- **Verwandte Issues / To-Dos:** <z. B. `#12`, `README.md`-Eintrag oder "Keine">
+## Homelab Context
+- **Affected Nodes / Stacks:** <e.g. `agent-tools-node` (`vault`), `infra-stack` (`phil`), ...>
+- **Relevant Files & Docs:** <exact paths like `docs/architecture.md`, `NixOS/modules/...`, `...-stack/docker-compose.yml`>
+- **Related Issues / To-Dos:** <e.g. `#12`, `README.md` item, or "None">
 
-## Architektur-Vorschlag
-- **Platzierung & Form:** <`phil` vs. `vault`, Docker Compose vs. nativer NixOS-Service gemäß `docs/architecture.md`>
-- **Ingress / SSO / Secrets / Backup:** <Caddy-Route, Authelia, Agenix-Secrets, Monitoring/Backup soweit relevant>
+## Architecture Proposal
+- **Placement & Form:** <`phil` vs. `vault`, Docker Compose vs. native NixOS service per `docs/architecture.md`>
+- **Ingress / SSO / Secrets / Backup:** <Caddy route, Authelia, Agenix secrets, monitoring/backup as relevant>
 
-## Offene Fragen & Entscheidungen
-- [ ] <Konkrete offene Frage 1>
-- [ ] <Konkrete offene Frage 2>
+## Open Questions & Decisions
+- [ ] <Concrete open question 1>
+- [ ] <Concrete open question 2>
 
-## Grobe Umsetzungsschritte
-- [ ] <Schritt 1>
-- [ ] <Schritt 2>
-- [ ] Dokumentation (`docs/`) und `README.md`-Tasks aktualisieren
+## Rough Implementation Steps
+- [ ] <Step 1>
+- [ ] <Step 2>
+- [ ] Update documentation (`docs/`) and `README.md` tasks
 ```
 
 ## Matrix Reply Format
