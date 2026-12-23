@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>In Obsidian öffnen</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --border: #d8dee6;
+      --text: #1b1f24;
+      --muted: #57606a;
+      --accent: #7c3aed;
+      --accent-hover: #6d28d9;
+      --code-bg: #f0f2f5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1117;
+        --card: #171a22;
+        --border: #2a2f3d;
+        --text: #e6edf3;
+        --muted: #9aa4b2;
+        --accent: #8b5cf6;
+        --accent-hover: #7c3aed;
+        --code-bg: #11141b;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.12);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.2rem;
+      line-height: 1.3;
+    }
+    p {
+      margin: 0 0 16px;
+      color: var(--muted);
+      font-size: 0.95rem;
+      line-height: 1.45;
+    }
+    .path {
+      display: block;
+      margin: 0 0 20px;
+      padding: 12px 14px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      word-break: break-word;
+    }
+    .btn {
+      display: block;
+      width: 100%;
+      padding: 13px 18px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #ffffff;
+      text-align: center;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 1rem;
+    }
+    .btn:hover { background: var(--accent-hover); }
+    .meta {
+      margin-top: 14px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .meta a {
+      color: var(--muted);
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1 id="title">In Obsidian öffnen</h1>
+    <p id="subtitle">Falls Obsidian sich nicht automatisch öffnet, tippe auf den Button.</p>
+    <code class="path" id="target-path"></code>
+    <a class="btn" id="open-btn" href="obsidian://open">In Obsidian öffnen</a>
+    <div class="meta">
+      <span id="vault-label"></span>
+      <a id="fallback-link" href="obsidian://open" hidden>Direkter obsidian://-Link</a>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const vault = (params.get("vault") || "Knowledgebase").trim() || "Knowledgebase";
+      const rawFile = (params.get("file") || "").replace(/^\/+/, "").trim();
+
+      const queryParts = ["vault=" + encodeURIComponent(vault)];
+      if (rawFile) {
+        queryParts.push("file=" + encodeURIComponent(rawFile));
+      }
+      const query = queryParts.join("&");
+      const obsidianUri = "obsidian://open?" + query;
+
+      const ua = navigator.userAgent || "";
+      const isAndroid = /Android/i.test(ua);
+      const isAndroidChromium = isAndroid && /Chrome\//i.test(ua) && !/Firefox/i.test(ua);
+      const primaryUri = isAndroidChromium
+        ? "intent://open?" + query + "#Intent;scheme=obsidian;package=md.obsidian;end"
+        : obsidianUri;
+
+      const titleEl = document.getElementById("title");
+      const pathEl = document.getElementById("target-path");
+      const btnEl = document.getElementById("open-btn");
+      const vaultEl = document.getElementById("vault-label");
+      const fallbackEl = document.getElementById("fallback-link");
+
+      const fileName = rawFile ? rawFile.split("/").pop() : vault;
+      document.title = fileName + " – Obsidian";
+      titleEl.textContent = rawFile ? fileName : "Vault öffnen";
+      pathEl.textContent = rawFile || vault;
+      vaultEl.textContent = "Vault: " + vault;
+
+      btnEl.setAttribute("href", primaryUri);
+      if (primaryUri !== obsidianUri) {
+        fallbackEl.setAttribute("href", obsidianUri);
+        fallbackEl.hidden = false;
+      }
+
+      // Attempt automatic handoff (works directly on macOS and some mobile browsers;
+      // Android Chrome may require tapping the button above as a user gesture).
+      try {
+        window.location.replace(primaryUri);
+      } catch (_) {
+        // Fallback button remains visible.
+      }
+    })();
+  </script>
+</body>
+</html>

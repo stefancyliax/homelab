@@ -144,6 +144,19 @@
 		reverse_proxy 10.1.23.12:3902
 	}
 
+	# Obsidian URI Opener (HTTPS wrapper so Matrix/Element renders clickable links on macOS & Android)
+	@obsidian host obsidian.home.stefancyliax.de
+	handle @obsidian {
+		@open path / /open /open/
+		handle @open {
+			rewrite * /index.html
+			root * /srv/obsidian
+			header Cache-Control "no-store"
+			file_server
+		}
+		respond "Not Found" 404
+	}
+
 	# Hindsight Control Plane, work instance (Protected by Authelia)
 	@hindsight-work host hindsight-work.home.stefancyliax.de
 	handle @hindsight-work {

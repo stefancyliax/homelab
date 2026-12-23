@@ -364,6 +364,7 @@ Mark the service as enrolled in the table below.
 | Hindsight API (work) | ❌ None | ⏭️ Skip | — | API-only, unprotected on private network |
 | Speaches | ❌ None | ⏭️ Skip | — | API-only, UI disabled |
 | Artifact hosting | ❌ None | ⏭️ Skip | — | Deliberately open on LAN/Tailscale; static pages served by Garage |
+| Obsidian URI Opener (`obsidian.home.stefancyliax.de`) | ❌ None | ⏭️ Skip | — | Static client-side HTML opener served by Caddy (`infra-stack/caddy/obsidian/index.html`) to hand off `obsidian://open` / Android `intent://` links from Matrix/Element |
 | Garage S3 API | ❌ None | ⏭️ Skip | — | API-only, authenticated by S3 access keys |
 | Agent Browser (Chromium UI) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via Authelia `forward_auth` (`browser.home.stefancyliax.de`) |
 | Agent Browser (Playwright MCP / CDP) | ❌ None | ⏭️ Skip | — | Internal to the `agent-tools-stack` Docker network (not published on the LAN); reached only through Executor |

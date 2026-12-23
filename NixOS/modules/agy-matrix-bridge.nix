@@ -43,6 +43,7 @@ let
         "Use the `capture-to-knowledgebase` skill to capture this incoming Matrix message into"
         "the knowledgebase — either in today's daily note or as an entry in the matching list"
         ''under `"60 Lists"` (inspecting whichever lists currently exist there).''
+        "Include the full `/home/kay/knowledgebase/...` path of the created or updated note in your reply so the bridge turns it into a clickable Obsidian link."
       ];
       attachmentPrompt = lib.concatStringsSep " " [
         "Copy or move this file into the knowledgebase and embed or link it in the"
@@ -61,7 +62,7 @@ let
         Use the `kleinanzeigen` skill in Mode B (Product Subsession) directly — do NOT spawn a child conversation via `spawn_product_session.py`, because this Matrix thread already is the product's dedicated session.
         Create or reuse `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/`, keep originals in `raw/`, classically edit photos with `.agents/skills/kleinanzeigen/scripts/process_photos.py` (never AI-alter the item), research German used-market prices, write `Anzeige.md`, copy edited photos to `/home/kay/knowledgebase/attachments/`, create/update the sell-item note under `/home/kay/knowledgebase/10 Projects/Active/Sell Stuff/` (`status: Prepared`), and log to `/home/kay/knowledgebase/_Meta/log.md`.
         If follow-up messages in this thread add more photos or corrections, copy new photos into the same product folder's `raw/`, process them, and update `Anzeige.md` and the Knowledgebase note accordingly.
-        Reply in concise plain German text suitable for Matrix (no Markdown file:// or conversation:// links): include recommended VB price, realistic range, copy-paste title, open checklist items, and the workspace/Knowledgebase paths.
+        Reply in concise plain German text suitable for Matrix (no Markdown file:// or conversation:// links): include recommended VB price, realistic range, copy-paste title, open checklist items, the full `/home/kay/knowledgebase/...` paths for the note and attachments (the bridge automatically turns them into clickable Obsidian links), and the workspace path.
       '';
       attachmentPrompt = ''
         Copy this staged photo immediately into `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/raw/` (do not rely on the temporary Matrix media path, which expires after 24h), then process it classically with `process_photos.py` and export the Knowledgebase copy to `/home/kay/knowledgebase/attachments/<kebab-slug>-NN.jpg`.
@@ -123,6 +124,9 @@ in
       ROUTES_FILE = "${routesFile}";
       STATE_DIR = "/home/kay/.local/state/agy-matrix-bridge";
       NTFY_ALERT_URL = "http://10.1.23.184:2586/homelab-alerts";
+      OBSIDIAN_OPENER_URL = "https://obsidian.home.stefancyliax.de/open";
+      OBSIDIAN_VAULT_NAME = "Knowledgebase";
+      OBSIDIAN_VAULT_DIR = "/home/kay/knowledgebase";
     };
 
     serviceConfig = {
