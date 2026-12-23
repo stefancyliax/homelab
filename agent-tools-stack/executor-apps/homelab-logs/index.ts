@@ -894,7 +894,8 @@ const detectAnomalies = query(
       })
       .slice(0, maxSources);
 
-    // 2. Scan each active source concurrently (bounded concurrency=6) and compare against two baseline slices.
+    // 2. Scan each active source with bounded concurrency (max 3 concurrent Loki queries)
+    // so single-binary Loki is not overwhelmed by parallel shard fan-out.
     const midBaseMs = Math.round((baseStartMs + baseEndMs) / 2);
     const scale = win.rangeSeconds / 86400;
 
@@ -915,7 +916,7 @@ const detectAnomalies = query(
       sample: string;
     };
 
-    const perSourcePatterns = await mapWithConcurrency(targets, 6, async (t): Promise<PatternResult[]> => {
+    const perSourcePatterns = await mapWithConcurrency(targets, 3, async (t): Promise<PatternResult[]> => {
       const srcSelector = buildStreamSelector({
         host: t.host,
         job: t.job,
@@ -925,15 +926,15 @@ const detectAnomalies = query(
       const logql = `${srcSelector}${sevFilter}`;
       const srcStats = sourceBaseStats.get(t.baseKey) ?? { dailyAvg: 0, dailyMax: 0, activeDays: 0 };
 
-      const [curEntries, baseSliceA, baseSliceB] = await Promise.all([
-        fetchLogEntries(fetch, signal, logql, win.startMs, win.endMs, perSourceLimit, "backward"),
+      const curEntries = await fetchLogEntries(fetch, signal, logql, win.startMs, win.endMs, perSourceLimit, "backward");
+      const baseSliceA =
         srcStats.activeDays > 0
-          ? fetchLogEntries(fetch, signal, logql, midBaseMs, baseEndMs, 200, "backward")
-          : Promise.resolve([]),
+          ? await fetchLogEntries(fetch, signal, logql, midBaseMs, baseEndMs, 200, "backward")
+          : [];
+      const baseSliceB =
         srcStats.activeDays > 0 && midBaseMs > baseStartMs
-          ? fetchLogEntries(fetch, signal, logql, baseStartMs, midBaseMs, 200, "backward")
-          : Promise.resolve([]),
-      ]);
+          ? await fetchLogEntries(fetch, signal, logql, baseStartMs, midBaseMs, 200, "backward")
+          : [];
 
       const baseEntries = [...baseSliceA, ...baseSliceB];
       const baseTruncated = baseSliceA.length >= 200 || baseSliceB.length >= 200;

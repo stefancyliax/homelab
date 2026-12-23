@@ -33,7 +33,11 @@ Patterns listed here are expected in normal homelab operation and should be **fi
 - **`infra-node` / `dockhand`:** `suppress_key_server_warning: true` (echoed from Synapse compose config; Loki flags it as `warn` only because the key contains the word `warning`).
 - **`agent-tools-node` / `synapse`:** `synapse.http.server - WARNING - Not sending response to request <XForwardedForRequest ... uri='/_matrix/client/.../sync...'>, already disconnected.` (normal mobile/laptop long-poll disconnects).
 - **`agent-tools-node` / `chromium`:** `WARNING:ws:No display clients connected. Video pipelines remain stopped.` (normal idle Selkies state).
-- **`agent-tools-node` / `executor`:** `workerd/api/per-isolate-bootstrap.c++: warning: NOSENTRY per-isolate bootstrap compile cache failed its compatibility check` (benign startup warning).
+- **`agent-tools-node` / `executor`:**
+  - `workerd/api/per-isolate-bootstrap.c++: warning: NOSENTRY per-isolate bootstrap compile cache failed its compatibility check` (benign startup warning).
+  - `workerd/jsg/util.c++: ... workerd/io/io-context.c++: ... failed: script terminated for unknown reasons` (benign `workerd` isolate teardown/recycling in `executor-selfhost` beta; real tool failures surface in calling services/agents).
+- **`infra-node` / `authelia`:** `Request timeout occurred while handling request from client ... method=GET path=/ ... status_code=408` from Caddy (`172.19.0.x` on `infra_net`, idle keep-alive socket read timeout in Authelia's `fasthttp` server).
+- **`infra-node` / `loki`:** `scheduler_processor.go` (`error processing requests from scheduler ... context canceled`, `error notifying scheduler about finished query ... err=EOF` on `127.0.0.1:9096`) and `QueryShard.astMapperware` canceled warnings — Loki 3.5 single-binary internal shard cancellation when `limit`-bounded queries finish early (including log-review queries themselves).
 - **`infra-node` / `caddy`:** `aborting with incomplete response` on `executor.home.stefancyliax.de` `/mcp` (`Mcp-Method: ["subscriptions/listen"]`, `context canceled`) — normal MCP stream close.
 - **`agent-tools-node` / `hindsight`:**
   - `hindsight_api.config_resolver - Unknown retain strategy 'conversation', using resolved config as-is`.
