@@ -983,25 +983,28 @@ class GitHubWorker:
                 latest_trigger: tuple[str, str] | None = None
                 for ev in reversed(events):
                     ev_type = ev.get("event")
-                    actor = str((ev.get("actor") or {}).get("login") or "").lower()
-                    if actor != self.config.allowed_actor.lower():
-                        continue
-                    if (
-                        is_assigned
-                        and ev_type == "assigned"
-                        and str((ev.get("assignee") or {}).get("login") or "").lower()
-                        == self.config.bot_user.lower()
-                    ):
-                        latest_trigger = (f"event:{ev['id']}", "issue_assigned")
-                        break
-                    if (
-                        is_labeled
-                        and ev_type == "labeled"
-                        and str((ev.get("label") or {}).get("name") or "")
-                        == self.config.trigger_label
-                    ):
-                        latest_trigger = (f"event:{ev['id']}", "issue_labeled")
-                        break
+                    if ev_type == "assigned":
+                        # GitHub's /issues/{n}/events quirk: for `assigned` events, `actor` is the
+                        # assignee, while `assigner` is the user who performed the assignment.
+                        who = str((ev.get("assigner") or ev.get("actor") or {}).get("login") or "").lower()
+                        if (
+                            is_assigned
+                            and who == self.config.allowed_actor.lower()
+                            and str((ev.get("assignee") or {}).get("login") or "").lower()
+                            == self.config.bot_user.lower()
+                        ):
+                            latest_trigger = (f"event:{ev['id']}", "issue_assigned")
+                            break
+                    elif ev_type == "labeled":
+                        who = str((ev.get("actor") or {}).get("login") or "").lower()
+                        if (
+                            is_labeled
+                            and who == self.config.allowed_actor.lower()
+                            and str((ev.get("label") or {}).get("name") or "")
+                            == self.config.trigger_label
+                        ):
+                            latest_trigger = (f"event:{ev['id']}", "issue_labeled")
+                            break
 
                 if latest_trigger:
                     trig_id, kind = latest_trigger
