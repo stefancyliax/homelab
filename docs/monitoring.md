@@ -58,7 +58,7 @@ Loki provides log storage and indexing (similar to Prometheus/VictoriaMetrics bu
 
 Loki runs with `log_level: warn`; at `info` it logs every query, and those lines would be shipped back into Loki.
 
-Logs are retained for 14 days by default. The Hermes agent programmatically queries the Loki HTTP API at `http://10.1.23.184:3100` to access cluster logs without requiring SSH.
+Logs are retained for 14 days by default. Agents access Loki read-only through Executor's `homelab-logs` app (`agent-tools-stack/executor-apps/homelab-logs/`), which queries the Loki HTTP API at `http://10.1.23.184:3100` and exposes `health`, `labels`, `labelValues`, `summary` (per-host/source counts with 7-day rolling baseline averages/maxes), `detectAnomalies` (per-source normalized error/warning signature novelty detection against a 7-day baseline), `queryLogs` (with deduplication and stable `signatureId`s), and `queryRaw`. On `agent-node`, the daily `homelab-log-review` systemd timer (`NixOS/modules/homelab-log-review.nix`, 07:00 Europe/Berlin) runs `agy` (`gemini-4-neon-medium`) with `.agents/skills/homelab-log-review/` (`known-noise.md`) and the `homelab-log-baseline` CLI (90-day rolling pattern history and local quick-mutes in `/home/kay/.local/state/homelab-log-review`) to surface genuinely new or spiking issues in the `Homelab Logs` Matrix room, where thread replies continue investigations or mute recurring patterns via `agy-matrix-bridge`.
 
 ## Setup Guide
 
@@ -143,6 +143,8 @@ Cluster-wide push notifications are handled by a self-hosted [ntfy](https://ntfy
 - **GitHub Actions → ntfy:** ✅ `nixos-check.yml` sends failure notifications to `homelab-deployments` on CI build failures.
 - **btrfs scrub → ntfy:** ✅ `ExecStopPost` hook on the scrub service in `nodes/storage-node/configuration.nix`. Reports each monthly scrub of `/mnt/backup` to `homelab-alerts`: low priority when it passes, high when it finds errors, default when it was cancelled.
 - **Knowledgebase maintenance & backup timers → ntfy:** ✅ `ExecStopPost` hook on `kb-*` services (`kb-triage-daily-notes`, `kb-enrich-my-inbox`, `kb-vault-health-check`, `kb-git-backup`) in `nodes/agent-node/configuration.nix`. Sends a high-priority alert to `homelab-alerts` when a scheduled run fails.
+- **Weekly NixOS flake updater (`nixos-flake-updater`) → ntfy:** ✅ `ExecStopPost` hook in `modules/nixos-flake-updater.nix` (plus warning if `agy` analysis falls back to a raw diff). Sends a high-priority alert to `homelab-alerts` on runtime errors; normal weekly PR summaries go to the `Homelab` Matrix room via `@agy`.
+- **Daily homelab log review (`homelab-log-review`) → Matrix / ntfy:** ✅ Configured in `modules/homelab-log-review.nix` on `agent-node` (daily 07:00). Posts English log review reports (or an all-clear heartbeat) to the `Homelab Logs` Matrix room via `@agy`, and sends high-priority job failure alerts to `ntfy` (`homelab-alerts`).
 - **Matrix capture bridge (`agy-matrix-bridge`) → ntfy:** ✅ Configured in `modules/agy-matrix-bridge.nix`. Sends a high-priority alert to `homelab-alerts` when voice transcription, media download, or `agy -p` processing fails.
 - **Obsidian tag watcher (`kb-tag-watcher`) → ntfy:** 🔲 Planned (`modules/kb-tag-watcher.nix`). High-priority failure alerts to `homelab-alerts` (optional completion notifications TBD).
 - **Grafana → ntfy:** 🔲 Planned. Webhook contact point targeting `homelab-alerts`.

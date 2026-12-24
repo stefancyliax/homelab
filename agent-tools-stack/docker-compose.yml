@@ -64,12 +64,16 @@ services:
       - HINDSIGHT_API_RETAIN_LLM_BASE_URL=http://hindsight-llm:8080/v1
       - HINDSIGHT_API_RETAIN_LLM_MODEL=gemma-4-e2b-it
       - HINDSIGHT_API_RETAIN_LLM_MAX_CONCURRENT=1
-      - HINDSIGHT_API_RETAIN_LLM_TIMEOUT=600
+      # The model serves one request at a time, so the timeout includes waiting for its slot
+      - HINDSIGHT_API_RETAIN_LLM_TIMEOUT=1800
       - HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS=8192
       - HINDSIGHT_API_CONSOLIDATION_LLM_BASE_URL=http://hindsight-llm:8080/v1
       - HINDSIGHT_API_CONSOLIDATION_LLM_MODEL=gemma-4-e2b-it
       - HINDSIGHT_API_CONSOLIDATION_LLM_MAX_CONCURRENT=1
-      - HINDSIGHT_API_CONSOLIDATION_LLM_TIMEOUT=600
+      - HINDSIGHT_API_CONSOLIDATION_LLM_TIMEOUT=1800
+      # Keep consolidation prompts short, so new memories don't wait long for the model's slot.
+      # Each fact in a batch adds up to 4096 tokens of source facts (default batch: 8 facts).
+      - HINDSIGHT_API_CONSOLIDATION_LLM_BATCH_SIZE=4
       # EmbeddingGemma 2 (768 dimensions). The prefixes are the task instructions the model
       # was trained with; the model and dimension cannot change once memories are stored.
       - HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai
@@ -91,7 +95,9 @@ services:
   # Extraction SLM for Hindsight, CPU only. Downloads the GGUF (~3.5 GB) on first start.
   # Published so the work instance on work-tools-node can use it too.
   hindsight-llm:
-    image: ghcr.io/ggml-org/llama.cpp:server
+    # Pinned: needs b13642 or another build after 2026-11-03, which reads Gemma 4 E2B prompts
+    # much faster (ggml-org/llama.cpp PR 31356). Upgrade by bumping the tag.
+    image: ghcr.io/ggml-org/llama.cpp:server-b13642
     container_name: hindsight-llm
     restart: unless-stopped
     ports:
@@ -104,6 +110,7 @@ services:
       LLAMA_ARG_ALIAS: gemma-4-e2b-it
       LLAMA_ARG_CTX_SIZE: "32768"
       LLAMA_ARG_FLASH_ATTN: "on"
+      # f16 was tested and wrote about 20% slower on 16k-token prompts
       LLAMA_ARG_CACHE_TYPE_K: "q8_0"
       LLAMA_ARG_CACHE_TYPE_V: "q8_0"
       LLAMA_ARG_THINK_BUDGET: "512"
@@ -122,7 +129,9 @@ services:
   # EmbeddingGemma 2 for Hindsight, OpenAI-compatible /v1/embeddings.
   # Published so the work instance on work-tools-node can use it too.
   hindsight-embeddings:
-    image: ghcr.io/ggml-org/llama.cpp:server
+    # Pinned to the same build as hindsight-llm. Before bumping the tag, check that the new build
+    # still returns the same vectors: the stored memories are searched against them.
+    image: ghcr.io/ggml-org/llama.cpp:server-b13642
     container_name: hindsight-embeddings
     restart: unless-stopped
     ports:

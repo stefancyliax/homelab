@@ -77,6 +77,7 @@ services:
       - PORKBUN_API_SECRET_KEY=$PORKBUN_API_SECRET_KEY
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/obsidian:/srv/obsidian:ro
       - caddy_data:/data
       - caddy_config:/config
 

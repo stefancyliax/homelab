@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import hashlib
 import html
 import json
 import logging
@@ -26,7 +27,7 @@ import sys
 import time
 import urllib.parse
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
@@ -49,6 +50,7 @@ class RoomRoute:
     timeout: str
     subprocess_timeout: float
     add_dirs: tuple[Path, ...] = ()
+    read_only_dirs: tuple[Path, ...] = ()
     skill: str | None = None
     prompt: str | None = None
     attachment_prompt: str | None = None
@@ -61,7 +63,7 @@ def _opt_str(value: Any) -> str | None:
     return text or None
 
 
-def _parse_add_dirs(value: Any, *, field_label: str) -> tuple[Path, ...]:
+def _parse_dir_list(value: Any, *, field_label: str) -> tuple[Path, ...]:
     if value is None:
         return ()
     if not isinstance(value, list):
@@ -101,8 +103,11 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
         working_dir = Path(_opt_str(spec.get("workingDir")) or default_working_dir)
         model = _opt_str(spec.get("model")) or default_model
         timeout = _opt_str(spec.get("timeout")) or default_timeout
-        add_dirs = _parse_add_dirs(
+        add_dirs = _parse_dir_list(
             spec.get("addDirs"), field_label=f"addDirs for {room_key} in {routes_file}"
+        )
+        read_only_dirs = _parse_dir_list(
+            spec.get("readOnlyDirs"), field_label=f"readOnlyDirs for {room_key} in {routes_file}"
         )
         routes[room_key] = RoomRoute(
             room_id=room_key,
@@ -113,11 +118,19 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
             timeout=timeout,
             subprocess_timeout=parse_duration_seconds(timeout, default=300.0) + 60.0,
             add_dirs=add_dirs,
+            read_only_dirs=read_only_dirs,
             skill=_opt_str(spec.get("skill")),
             prompt=_opt_str(spec.get("prompt")),
             attachment_prompt=_opt_str(spec.get("attachmentPrompt")),
         )
     return routes
+
+
+@dataclasses.dataclass(frozen=True)
+class ObsidianLinkConfig:
+    opener_url: str
+    vault_name: str
+    vault_dir: Path
 
 
 @dataclasses.dataclass(frozen=True)
@@ -133,6 +146,8 @@ class Config:
     media_dir: Path
     ntfy_alert_url: str
     hostname: str
+    bwrap_bin: str | None = None
+    obsidian: ObsidianLinkConfig | None = None
 
     @classmethod
     def from_env(cls) -> Config:
@@ -152,6 +167,21 @@ class Config:
         state_dir = Path(os.environ.get("STATE_DIR", "/home/kay/.local/state/agy-matrix-bridge"))
         media_dir = Path(os.environ.get("MEDIA_DIR", str(state_dir / "media")))
 
+        obsidian_opener_url = os.environ.get("OBSIDIAN_OPENER_URL", "").strip().rstrip("/")
+        obsidian_vault_name = (
+            os.environ.get("OBSIDIAN_VAULT_NAME", "Knowledgebase").strip() or "Knowledgebase"
+        )
+        obsidian_vault_dir = os.environ.get("OBSIDIAN_VAULT_DIR", "/home/kay/knowledgebase").strip()
+        obsidian_cfg = (
+            ObsidianLinkConfig(
+                opener_url=obsidian_opener_url,
+                vault_name=obsidian_vault_name,
+                vault_dir=Path(obsidian_vault_dir),
+            )
+            if obsidian_opener_url and obsidian_vault_dir
+            else None
+        )
+
         return cls(
             homeserver=os.environ.get("MATRIX_HOMESERVER", "http://10.1.23.12:8008").rstrip("/"),
             access_token=access_token,
@@ -168,6 +198,8 @@ class Config:
             media_dir=media_dir,
             ntfy_alert_url=os.environ.get("NTFY_ALERT_URL", "").strip(),
             hostname=os.uname().nodename,
+            bwrap_bin=os.environ.get("BWRAP_BIN", "").strip() or None,
+            obsidian=obsidian_cfg,
         )
 
 
@@ -420,10 +452,16 @@ def build_prompt(
     attachment_name: str | None = None,
     attachment_mime: str | None = None,
     attachment_size: int | None = None,
+    parent_context: str | None = None,
 ) -> str:
     lines: list[str] = []
     if is_followup:
         lines.append(f"Follow-up message from Matrix ({msg_kind}, {timestamp_iso}):")
+        if route.read_only_dirs:
+            ro_list = ", ".join(str(p) for p in route.read_only_dirs)
+            lines.append(
+                f"Reminder: stay strictly read-only on {ro_list} and do not modify files or external state."
+            )
     else:
         if route.prompt:
             lines.append(route.prompt)
@@ -436,6 +474,10 @@ def build_prompt(
         lines.append("")
         lines.append(f"- Timestamp: {timestamp_iso}")
         lines.append(f"- Source: Matrix ({msg_kind})")
+        if parent_context:
+            lines.append("")
+            lines.append("Parent Matrix message this reply refers to:")
+            lines.append(parent_context[:4000])
 
     if transcript is not None:
         lines.append("")
@@ -467,18 +509,189 @@ def build_prompt(
     return "\n".join(lines)
 
 
-def format_matrix_reply(agy_response: str, transcript: str | None = None) -> tuple[str, str]:
+KNOWN_VAULT_EXT_RE = re.compile(
+    r"^([^\n`<>\"']+?\.(?:md|canvas|base|jpe?g|png|webp|gif|svg|pdf|txt|csv|json|mp3|m4a|ogg|wav|mp4|mov|py))"
+    r"(?=$|[\s,;:)\]>\"'!?]|(?:\.(?:\s|$)))",
+    re.IGNORECASE,
+)
+
+
+def build_obsidian_url(rel_path: str, obsidian: ObsidianLinkConfig) -> str:
+    vault_q = urllib.parse.quote(obsidian.vault_name, safe="")
+    file_q = urllib.parse.quote(rel_path, safe="")
+    return f"{obsidian.opener_url}?vault={vault_q}&file={file_q}"
+
+
+def _validate_vault_relpath(raw_rel: str, *, unquote: bool = False) -> str | None:
+    rel = urllib.parse.unquote(raw_rel) if unquote else raw_rel
+    rel = rel.strip()
+    if not rel or rel.startswith("/") or rel.endswith("/") or "\n" in rel or "\r" in rel:
+        return None
+    parts = PurePosixPath(rel).parts
+    if not parts or any(part in ("..", "") for part in parts):
+        return None
+    return rel
+
+
+def _extract_bare_vault_relpath(segment: str, vault_dir: Path, *, unquote: bool = False) -> tuple[str, int] | None:
+    """Extract (rel_path, consumed_len) from text immediately following the vault prefix.
+
+    Checks existing files under `vault_dir` first so filenames with spaces, umlauts,
+    or parentheses match cleanly even when followed by prose on the same line.
+    Falls back to matching known Obsidian file extensions when `vault_dir` is absent.
+    """
+    if vault_dir.is_dir():
+        vault_root = vault_dir.resolve()
+        boundaries: list[int] = [len(segment)]
+        for idx, ch in enumerate(segment):
+            if ch in " \t,;)]}>\"'":
+                boundaries.append(idx)
+            elif ch in ".:" and (idx + 1 == len(segment) or segment[idx + 1] in " \t,;)]}>\"'"):
+                boundaries.append(idx)
+        for end in sorted(set(boundaries), reverse=True):
+            if end <= 0:
+                continue
+            raw_cand = segment[:end]
+            rel = _validate_vault_relpath(raw_cand, unquote=unquote)
+            if rel is None:
+                continue
+            try:
+                target = vault_dir / rel
+                if target.is_file() and target.resolve().is_relative_to(vault_root):
+                    return rel, end
+            except OSError:
+                continue
+
+    match = KNOWN_VAULT_EXT_RE.match(segment)
+    if match:
+        raw_cand = match.group(1)
+        rel = _validate_vault_relpath(raw_cand, unquote=unquote)
+        if rel is not None:
+            return rel, len(raw_cand)
+    return None
+
+
+def _render_line_with_obsidian_links(line: str, obsidian: ObsidianLinkConfig) -> tuple[str, str]:
+    vault_prefix = str(obsidian.vault_dir).rstrip("/") + "/"
+    if vault_prefix not in line:
+        return line, html.escape(line)
+
+    prefix_re = re.compile(
+        r"(?P<md>\[(?P<md_label>[^\]\n]+)\]\(<?(?P<md_file>file://)?"
+        + re.escape(vault_prefix)
+        + r"(?P<md_rel>[^)\n>]+)>?\))"
+        r"|(?P<bt>`(?P<bt_file>file://)?"
+        + re.escape(vault_prefix)
+        + r"(?P<bt_rel>[^`\n]+)`)"
+        r"|(?P<bare>(?P<bare_file>file://)?"
+        + re.escape(vault_prefix)
+        + r")"
+    )
+
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    pos = 0
+    line_len = len(line)
+
+    while pos < line_len:
+        match = prefix_re.search(line, pos)
+        if not match:
+            tail = line[pos:]
+            plain_parts.append(tail)
+            html_parts.append(html.escape(tail))
+            break
+
+        if match.start() > pos:
+            chunk = line[pos : match.start()]
+            plain_parts.append(chunk)
+            html_parts.append(html.escape(chunk))
+
+        if match.group("md") is not None:
+            label = match.group("md_label").strip()
+            rel = _validate_vault_relpath(
+                match.group("md_rel"), unquote=bool(match.group("md_file"))
+            )
+            if rel is not None:
+                url = build_obsidian_url(rel, obsidian)
+                display = label or rel
+                plain_parts.append(f"{display} ({url})")
+                html_parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(display)}</a>')
+            else:
+                raw = match.group(0)
+                plain_parts.append(raw)
+                html_parts.append(html.escape(raw))
+            pos = match.end()
+            continue
+
+        if match.group("bt") is not None:
+            rel = _validate_vault_relpath(
+                match.group("bt_rel"), unquote=bool(match.group("bt_file"))
+            )
+            if rel is not None:
+                url = build_obsidian_url(rel, obsidian)
+                plain_parts.append(f"{rel} ({url})")
+                html_parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(rel)}</a>')
+            else:
+                raw = match.group(0)
+                plain_parts.append(raw)
+                html_parts.append(html.escape(raw))
+            pos = match.end()
+            continue
+
+        # Bare vault path: bound the candidate segment before the next vault prefix on this line
+        next_match = prefix_re.search(line, match.end())
+        segment_end = next_match.start() if next_match else line_len
+        segment = line[match.end() : segment_end]
+        extracted = _extract_bare_vault_relpath(
+            segment, obsidian.vault_dir, unquote=bool(match.group("bare_file"))
+        )
+        if extracted is not None:
+            rel, consumed = extracted
+            url = build_obsidian_url(rel, obsidian)
+            plain_parts.append(f"{rel} ({url})")
+            html_parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(rel)}</a>')
+            pos = match.end() + consumed
+        else:
+            raw = match.group(0)
+            plain_parts.append(raw)
+            html_parts.append(html.escape(raw))
+            pos = match.end()
+
+    return "".join(plain_parts), "".join(html_parts)
+
+
+def render_text_with_obsidian_links(
+    text: str, obsidian: ObsidianLinkConfig | None
+) -> tuple[str, str]:
+    """Return (plain_text, html_text_with_br) converting vault file paths to Obsidian links."""
+    if obsidian is None:
+        return text, html.escape(text).replace("\n", "<br>")
+    plain_lines: list[str] = []
+    html_lines: list[str] = []
+    for line in text.split("\n"):
+        plain_line, html_line = _render_line_with_obsidian_links(line, obsidian)
+        plain_lines.append(plain_line)
+        html_lines.append(html_line)
+    return "\n".join(plain_lines), "<br>".join(html_lines)
+
+
+def format_matrix_reply(
+    agy_response: str,
+    transcript: str | None = None,
+    obsidian: ObsidianLinkConfig | None = None,
+) -> tuple[str, str]:
     """Return (plain_body, html_body) for a Matrix reply."""
-    summary = agy_response.strip() or "Captured."
+    summary = agy_response.strip() or "No response."
+    plain_summary, html_summary = render_text_with_obsidian_links(summary, obsidian)
     if transcript is not None:
-        plain = f'🎤 "{transcript}"\n\n{summary}'
+        plain = f'🎤 "{transcript}"\n\n{plain_summary}'
         formatted = (
             f"<blockquote>🎤 {html.escape(transcript)}</blockquote>"
-            f"<p>{html.escape(summary).replace(chr(10), '<br>')}</p>"
+            f"<p>{html_summary}</p>"
         )
         return plain, formatted
-    plain = summary
-    formatted = f"<p>{html.escape(summary).replace(chr(10), '<br>')}</p>"
+    plain = plain_summary
+    formatted = f"<p>{html_summary}</p>"
     return plain, formatted
 
 
@@ -489,6 +702,52 @@ class QueuedEvent:
     batch_token: str
     is_last_in_batch: bool = True
     pending_reaction_id: str | None = None
+
+
+def build_agy_command(
+    config: Config,
+    route: RoomRoute,
+    prompt: str,
+    conversation_id: str | None,
+) -> list[str]:
+    """Build the `agy -p` command, optionally wrapped in `bwrap` for kernel read-only mounts."""
+    agy_cmd = [config.agy_bin]
+    if route.project:
+        agy_cmd.extend(["--project", route.project])
+    agy_cmd.extend(
+        [
+            "--model",
+            route.model,
+            "--dangerously-skip-permissions",
+            "--print-timeout",
+            route.timeout,
+            "--output-format",
+            "json",
+            "--add-dir",
+            str(config.media_dir),
+        ]
+    )
+    for extra_dir in route.add_dirs:
+        agy_cmd.extend(["--add-dir", str(extra_dir)])
+    if conversation_id:
+        agy_cmd.extend(["--conversation", conversation_id])
+    agy_cmd.extend(["-p", prompt])
+
+    if not route.read_only_dirs:
+        return agy_cmd
+
+    bwrap_bin = config.bwrap_bin or shutil.which("bwrap")
+    if not bwrap_bin:
+        raise RuntimeError(
+            f"Room {route.name} configures readOnlyDirs, but bwrap is not configured or found in PATH"
+        )
+
+    cmd = [bwrap_bin, "--dev-bind", "/", "/"]
+    for ro_dir in route.read_only_dirs:
+        ro_str = str(ro_dir)
+        cmd.extend(["--ro-bind", ro_str, ro_str])
+    cmd.extend(["--chdir", str(route.working_dir), "--die-with-parent", "--", *agy_cmd])
+    return cmd
 
 
 class MatrixBridge:
@@ -628,6 +887,47 @@ class MatrixBridge:
         except Exception as exc:
             LOG.warning("Failed to send notice to %s: %s", room_id, exc)
 
+    def load_external_thread_conversation(self, room_id: str, thread_root: str) -> str | None:
+        """Read an optional handoff file written by scheduled jobs (e.g. homelab-log-review)."""
+        seed_dir = self.config.state_dir / "external_threads"
+        if not seed_dir.is_dir():
+            return None
+        key_hash = hashlib.sha256(f"{room_id}:{thread_root}".encode("utf-8")).hexdigest()[:32]
+        seed_file = seed_dir / f"{key_hash}.json"
+        if not seed_file.is_file():
+            return None
+        try:
+            data = json.loads(seed_file.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and data.get("room_id") == room_id
+                and data.get("event_id") == thread_root
+                and isinstance(data.get("conversation_id"), str)
+                and data["conversation_id"].strip()
+            ):
+                return data["conversation_id"].strip()
+        except Exception as exc:
+            LOG.warning("Failed to read external thread seed %s: %s", seed_file, exc)
+        return None
+
+    async def fetch_event_body(self, room_id: str, event_id: str) -> str | None:
+        """Best-effort fetch of a parent Matrix event's text body for context on unmapped replies."""
+        r_enc = urllib.parse.quote(room_id, safe="")
+        e_enc = urllib.parse.quote(event_id, safe="")
+        try:
+            resp = await self.http.get(
+                self._url(f"/_matrix/client/v3/rooms/{r_enc}/event/{e_enc}")
+            )
+            if resp.status_code != 200:
+                return None
+            content = resp.json().get("content")
+            if isinstance(content, dict) and isinstance(content.get("body"), str):
+                body = content["body"].strip()
+                return body or None
+        except Exception as exc:
+            LOG.debug("Failed to fetch parent event %s in %s: %s", event_id, room_id, exc)
+        return None
+
     async def download_mxc(self, mxc_url: str) -> bytes:
         server, media_id = parse_mxc_url(mxc_url)
         s_enc = urllib.parse.quote(server, safe="")
@@ -699,37 +999,23 @@ class MatrixBridge:
         self, route: RoomRoute, prompt: str, conversation_id: str | None
     ) -> AgyResult:
         self.config.media_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [self.config.agy_bin]
-        if route.project:
-            cmd.extend(["--project", route.project])
-        cmd.extend(
-            [
-                "--model",
-                route.model,
-                "--dangerously-skip-permissions",
-                "--print-timeout",
-                route.timeout,
-                "--output-format",
-                "json",
-                "--add-dir",
-                str(self.config.media_dir),
-            ]
-        )
-        for extra_dir in route.add_dirs:
-            cmd.extend(["--add-dir", str(extra_dir)])
-        if conversation_id:
-            cmd.extend(["--conversation", conversation_id])
-        cmd.extend(["-p", prompt])
+        for ro_dir in route.read_only_dirs:
+            if not ro_dir.is_dir():
+                raise RuntimeError(
+                    f"Configured readOnlyDir {ro_dir} for room {route.name} does not exist"
+                )
+        cmd = build_agy_command(self.config, route, prompt, conversation_id)
 
         env = os.environ.copy()
         env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
 
         LOG.info(
-            "Running agy (room=%s, project=%s, cwd=%s, model=%s, resume=%s)",
+            "Running agy (room=%s, project=%s, cwd=%s, model=%s, ro=%s, resume=%s)",
             route.name,
             route.project or "-",
             route.working_dir,
             route.model,
+            ",".join(str(p) for p in route.read_only_dirs) if route.read_only_dirs else "-",
             conversation_id or "new",
         )
         proc = await asyncio.create_subprocess_exec(
@@ -771,6 +1057,8 @@ class MatrixBridge:
         route_name = route.name if route is not None else room_id
         thread_root = self.state.resolve_thread_root(room_id, event_id, content)
         existing_conv_id = self.state.get_conversation_id(room_id, thread_root)
+        if existing_conv_id is None and thread_root != event_id:
+            existing_conv_id = self.load_external_thread_conversation(room_id, thread_root)
 
         origin_ts = event.get("origin_server_ts")
         if isinstance(origin_ts, (int, float)):
@@ -844,6 +1132,10 @@ class MatrixBridge:
             else:
                 return
 
+            parent_context: str | None = None
+            if existing_conv_id is None and thread_root != event_id:
+                parent_context = await self.fetch_event_body(room_id, thread_root)
+
             prompt = build_prompt(
                 route=route,
                 is_followup=existing_conv_id is not None,
@@ -855,6 +1147,7 @@ class MatrixBridge:
                 attachment_name=attachment_name,
                 attachment_mime=attachment_mime,
                 attachment_size=attachment_size,
+                parent_context=parent_context,
             )
 
             try:
@@ -866,6 +1159,8 @@ class MatrixBridge:
                         existing_conv_id,
                         exc,
                     )
+                    if parent_context is None and thread_root != event_id:
+                        parent_context = await self.fetch_event_body(room_id, thread_root)
                     fresh_prompt = build_prompt(
                         route=route,
                         is_followup=False,
@@ -877,12 +1172,15 @@ class MatrixBridge:
                         attachment_name=attachment_name,
                         attachment_mime=attachment_mime,
                         attachment_size=attachment_size,
+                        parent_context=parent_context,
                     )
                     result = await self.run_agy(route, fresh_prompt, None)
                 else:
                     raise
 
-            plain_reply, html_reply = format_matrix_reply(result.response, transcript=transcript)
+            plain_reply, html_reply = format_matrix_reply(
+                result.response, transcript=transcript, obsidian=self.config.obsidian
+            )
             reply_event_id = await self.send_thread_reply(
                 room_id, thread_root, event_id, plain_reply, html_reply
             )
@@ -1090,13 +1388,14 @@ class MatrixBridge:
         else:
             for route in self.config.rooms.values():
                 LOG.info(
-                    "Configured room %s (%s): project=%s, cwd=%s, skill=%s, model=%s",
+                    "Configured room %s (%s): project=%s, cwd=%s, skill=%s, model=%s, ro=%s",
                     route.room_id,
                     route.name,
                     route.project or "-",
                     route.working_dir,
                     route.skill or "-",
                     route.model,
+                    ",".join(str(p) for p in route.read_only_dirs) if route.read_only_dirs else "-",
                 )
 
         worker = asyncio.create_task(self.worker_loop(), name="agy-worker")

@@ -28,6 +28,7 @@ let
   #   project          - `agy --project <name>` (set to null to omit `--project`)
   #   workingDir       - Working directory for `agy`
   #   addDirs          - Optional list of extra directories passed via `--add-dir`
+  #   readOnlyDirs     - Optional list of directories mounted read-only via `bwrap` (`EROFS`)
   #   model            - `agy --model <name>`
   #   timeout          - `agy --print-timeout <duration>`
   #   skill            - Optional skill name (used in the default prompt if `prompt` is omitted)
@@ -43,11 +44,36 @@ let
         "Use the `capture-to-knowledgebase` skill to capture this incoming Matrix message into"
         "the knowledgebase — either in today's daily note or as an entry in the matching list"
         ''under `"60 Lists"` (inspecting whichever lists currently exist there).''
+        "Include the full `/home/kay/knowledgebase/...` path of the created or updated note in your reply so the bridge turns it into a clickable Obsidian link."
       ];
       attachmentPrompt = lib.concatStringsSep " " [
         "Copy or move this file into the knowledgebase and embed or link it in the"
         "target daily note or list entry."
       ];
+    };
+
+    "!x-AdTmrv-2OTOyVqUpji-yoKLT4pH8R4D7F1kERe_tg" = {
+      name = "Ask";
+      project = "Knowledgebase";
+      workingDir = "/home/kay/knowledgebase";
+      addDirs = [ "/home/kay/workspace" ];
+      readOnlyDirs = [
+        "/home/kay/knowledgebase"
+        "/home/kay/workspace"
+      ];
+      model = "gemini-helium-medium";
+      prompt = ''
+        Answer the user's question by searching and reading local context across both:
+        - `/home/kay/knowledgebase` (the personal Obsidian Knowledgebase vault: notes, projects, daily notes, lists, and attachments)
+        - `/home/kay/workspace` (all local project repositories, including `homelab`, `Kleinanzeigen`, and any future repos — list `/home/kay/workspace` dynamically whenever a question may relate to a project repo, then check its `README.md`, `docs/`, `AGENTS.md`, and relevant configs or source files).
+        Stay strictly read-only everywhere: NEVER create, edit, move, or delete any file in `/home/kay/knowledgebase` or `/home/kay/workspace` (including daily notes, `_Meta/log.md`, or `attachments/`), NEVER run mutating `git` or `gh` commands (no `commit`, `push`, `pull`, `gh issue create/edit`), and NEVER modify external systems. If the user asks to capture a note, create a GitHub issue, or edit something, politely decline and point them to the appropriate room (`Knowledgebase Input`, `Homelab`, or `Kleinanzeigen`).
+        Never read or echo local secrets, tokens, or credential files (`.env`, `.secrets`, `~/.aws`, `~/.config/gh`).
+        Cite your sources clearly: for Knowledgebase notes, include the full `/home/kay/knowledgebase/...` path so the bridge turns it into a clickable Obsidian link; for project repos, cite `<repo>: <relative-path>` (e.g. `homelab: docs/architecture.md`). If the answer is not found in the vault or repos, say so clearly and separate any general background knowledge from local facts.
+        Reply in the same language as the user's question (German or English), concisely and cleanly formatted for Matrix chat (no Markdown `file://` or `conversation://` links).
+      '';
+      attachmentPrompt = ''
+        Inspect this attached image/file only as context to answer the user's question — do NOT copy or move it into `/home/kay/knowledgebase` or `/home/kay/workspace`.
+      '';
     };
 
     "!jFAS6kMqOnUPiAO8GW5Az4AvV_V-dNVaX7SFcZ_oJoQ" = {
@@ -61,7 +87,7 @@ let
         Use the `kleinanzeigen` skill in Mode B (Product Subsession) directly — do NOT spawn a child conversation via `spawn_product_session.py`, because this Matrix thread already is the product's dedicated session.
         Create or reuse `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/`, keep originals in `raw/`, classically edit photos with `.agents/skills/kleinanzeigen/scripts/process_photos.py` (never AI-alter the item), research German used-market prices, write `Anzeige.md`, copy edited photos to `/home/kay/knowledgebase/attachments/`, create/update the sell-item note under `/home/kay/knowledgebase/10 Projects/Active/Sell Stuff/` (`status: Prepared`), and log to `/home/kay/knowledgebase/_Meta/log.md`.
         If follow-up messages in this thread add more photos or corrections, copy new photos into the same product folder's `raw/`, process them, and update `Anzeige.md` and the Knowledgebase note accordingly.
-        Reply in concise plain German text suitable for Matrix (no Markdown file:// or conversation:// links): include recommended VB price, realistic range, copy-paste title, open checklist items, and the workspace/Knowledgebase paths.
+        Reply in concise plain German text suitable for Matrix (no Markdown file:// or conversation:// links): include recommended VB price, realistic range, copy-paste title, open checklist items, the full `/home/kay/knowledgebase/...` paths for the note and attachments (the bridge automatically turns them into clickable Obsidian links), and the workspace path.
       '';
       attachmentPrompt = ''
         Copy this staged photo immediately into `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/raw/` (do not rely on the temporary Matrix media path, which expires after 24h), then process it classically with `process_photos.py` and export the Knowledgebase copy to `/home/kay/knowledgebase/attachments/<kebab-slug>-NN.jpg`.
@@ -85,6 +111,24 @@ let
       '';
       attachmentPrompt = ''
         Inspect this attached screenshot/file/document and incorporate all relevant technical details or requirements into the GitHub issue context (do not copy temporary files into the homelab git repo).
+      '';
+    };
+
+    "!QSnQwyHnp4pJsqqR85ABIU4vRUoXvLq1i-S58dnZspQ" = {
+      name = "Homelab Logs";
+      project = "Homelab";
+      workingDir = "/home/kay/workspace/homelab";
+      addDirs = [ "/home/kay/.local/state/homelab-log-review" ];
+      model = "gemini-4-neon-medium";
+      timeout = "10m";
+      skill = "homelab-log-review";
+      prompt = ''
+        Use the `homelab-log-review` skill in `/home/kay/workspace/homelab`.
+        Stay strictly read-only on `/home/kay/workspace/homelab` (never edit, create, or delete files in the git repo, and never commit or push).
+        Query Loki exclusively through Executor's `homelab-logs` tools (`detectAnomalies`, `summary`, `queryLogs`, `queryRaw`, `labels`, `labelValues`, `health`) — never curl Loki directly.
+        You may manage local mutes and inspect the 90-day baseline under `/home/kay/.local/state/homelab-log-review` using the `homelab-log-baseline` CLI (`mute`, `unmute`, `list-mutes`, `status`) whenever the user asks to mute/ignore/unmute a recurring pattern or inspect the learned baseline.
+        Consult `.agents/skills/homelab-log-review/known-noise.md` and correlate findings with `docs/` and stack/NixOS configs in the repo.
+        Reply in concise English formatted cleanly for Matrix (no Markdown `file://` or `conversation://` links).
       '';
     };
   };
@@ -120,9 +164,13 @@ in
       SPEACHES_URL = "http://10.1.23.12:8000/v1/audio/transcriptions";
       SPEACHES_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2";
       AGY_BIN = "/home/kay/.local/bin/agy";
+      BWRAP_BIN = "${pkgs.bubblewrap}/bin/bwrap";
       ROUTES_FILE = "${routesFile}";
       STATE_DIR = "/home/kay/.local/state/agy-matrix-bridge";
       NTFY_ALERT_URL = "http://10.1.23.184:2586/homelab-alerts";
+      OBSIDIAN_OPENER_URL = "https://obsidian.home.stefancyliax.de/open";
+      OBSIDIAN_VAULT_NAME = "Knowledgebase";
+      OBSIDIAN_VAULT_DIR = "/home/kay/knowledgebase";
     };
 
     serviceConfig = {

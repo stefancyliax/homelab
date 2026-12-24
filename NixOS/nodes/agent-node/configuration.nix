@@ -57,22 +57,61 @@ let
   hasKayGhHosts = builtins.pathExists kayGhHostsSecret;
   kayGhHostsPath = "/home/kay/.config/gh/hosts.yml";
 
-  homelabRepoSyncScript = pkgs.writeShellScript "homelab-repo-sync" ''
-    set -euo pipefail
-    REPO="/home/kay/workspace/homelab"
+  workspaceRepoSyncScript = pkgs.writeShellScript "workspace-repo-sync" ''
+    set -uo pipefail
+    WORKSPACE="/home/kay/workspace"
     GIT="${pkgs.git}/bin/git"
 
-    if [ ! -d "$REPO/.git" ]; then
+    if [ ! -d "$WORKSPACE" ]; then
       exit 0
     fi
 
-    export PATH="/run/current-system/sw/bin:$PATH"
-    "$GIT" -C "$REPO" fetch origin --prune
+    export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
+    export GIT_TERMINAL_PROMPT=0
+    export GIT_SSH_COMMAND="${pkgs.openssh}/bin/ssh -o BatchMode=yes"
 
-    BRANCH="$("$GIT" -C "$REPO" rev-parse --abbrev-ref HEAD)"
-    if [ "$BRANCH" = "main" ] && [ -z "$("$GIT" -C "$REPO" status --porcelain)" ]; then
-      "$GIT" -C "$REPO" merge --ff-only origin/main
-    fi
+    status=0
+    for repo in "$WORKSPACE"/*; do
+      [ -d "$repo" ] || continue
+      [ -e "$repo/.git" ] || continue
+
+      name="$(${pkgs.coreutils}/bin/basename "$repo")"
+      if ! "$GIT" -C "$repo" remote get-url origin >/dev/null 2>&1; then
+        continue
+      fi
+
+      if ! "$GIT" -C "$repo" fetch origin --prune; then
+        echo "workspace-repo-sync: fetch failed for $name" >&2
+        status=1
+        continue
+      fi
+
+      default_ref="$("$GIT" -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+      if [ -n "$default_ref" ]; then
+        default_branch="''${default_ref#origin/}"
+      elif "$GIT" -C "$repo" show-ref --verify --quiet refs/remotes/origin/main; then
+        default_branch="main"
+      elif "$GIT" -C "$repo" show-ref --verify --quiet refs/remotes/origin/master; then
+        default_branch="master"
+      else
+        continue
+      fi
+
+      branch="$("$GIT" -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+      if [ "$branch" != "$default_branch" ]; then
+        continue
+      fi
+
+      if [ -n "$("$GIT" -C "$repo" status --porcelain)" ]; then
+        continue
+      fi
+
+      if ! "$GIT" -C "$repo" merge --ff-only "origin/$default_branch"; then
+        echo "workspace-repo-sync: could not fast-forward $name ($default_branch); skipping" >&2
+      fi
+    done
+
+    exit "$status"
   '';
 
   githubKnownHosts = pkgs.writeText "github-known-hosts" ''
@@ -151,14 +190,14 @@ in
   documentation.doc.enable = false;
 
   # ── kay: the agents' shared user ────────────────────────────────────────────────────
-  # Hermes, Claude Code and Antigravity all run as kay, so they share the workspace
+  # Hermes and Antigravity both run as kay, so they share the workspace
   # checkouts (~/workspace), the Obsidian vault and the credentials in kay's home. stefan
   # stays the admin account; kay gets neither sudo nor docker, only what the agents need.
   # kay's primary group is its own private group `kay`, with no other members.
   users.groups.kay = { };
   users.users.kay = {
     isNormalUser = true;
-    description = "Agents (Hermes, Claude Code, Antigravity)";
+    description = "Agents (Hermes, Antigravity)";
     group = "kay";
     home = "/home/kay";
     hashedPassword = "!";
@@ -188,14 +227,10 @@ in
 
   # ── Agent tooling ───────────────────────────────────────────────────────────────────
   # The dev tools for the agents (nix-ld, node, python, ...) come from modules/hermes.nix.
-  # Claude Code comes from its own nixos-unstable input (nixpkgs-claude): it ships new
-  # versions far more often than the stable channel picks them up, and can't self-update
-  # from the Nix store. Bump with `nix flake update nixpkgs-claude`.
   # No herdr package: the herdr desktop app brings its own backend (herdr-core).
   environment.systemPackages = [
-    pkgs-claude.claude-code
     # Obsidian Sync without the desktop app (`ob` CLI). Only in nixos-unstable so far,
-    # so it comes from nixpkgs-claude too.
+    # so it comes from the nixpkgs-claude input. Bump with `nix flake update nixpkgs-claude`.
     pkgs-claude.obsidian-headless
   ];
 
@@ -272,27 +307,24 @@ in
   systemd.timers.kb-git-backup =
     mkKbTimer "Knowledgebase: daily Git backup" "*-*-* 04:00:00";
 
-  # ── Homelab workspace read-only-safe sync ───────────────────────────────────────────
-  # Keeps /home/kay/workspace/homelab up to date with origin/main for the read-only Matrix
-  # idea room without ever touching uncommitted edits or feature branches.
-  systemd.services.homelab-repo-sync = {
-    description = "Fast-forward /home/kay/workspace/homelab when clean on main";
+  # ── Workspace read-only-safe Git sync ───────────────────────────────────────────────
+  # Keeps all clean Git repos under /home/kay/workspace/* up to date with their origin
+  # default branch for read-only Matrix rooms without touching uncommitted edits or feature branches.
+  systemd.services.workspace-repo-sync = {
+    description = "Fast-forward clean Git repositories under /home/kay/workspace/*";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
-    unitConfig.ConditionPathExists = [
-      "/home/kay/workspace/homelab/.git"
-      kayGhHostsPath
-    ];
+    unitConfig.ConditionPathExists = "/home/kay/workspace";
     serviceConfig = {
       Type = "oneshot";
       User = "kay";
       Group = "kay";
-      WorkingDirectory = "/home/kay/workspace/homelab";
-      ExecStart = toString homelabRepoSyncScript;
+      WorkingDirectory = "/home/kay/workspace";
+      ExecStart = toString workspaceRepoSyncScript;
     };
   };
-  systemd.timers.homelab-repo-sync = {
-    description = "Periodic fetch/fast-forward for /home/kay/workspace/homelab";
+  systemd.timers.workspace-repo-sync = {
+    description = "Periodic fetch/fast-forward for Git repositories under /home/kay/workspace/*";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "2m";
