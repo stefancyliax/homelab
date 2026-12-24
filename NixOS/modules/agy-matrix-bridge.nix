@@ -28,6 +28,7 @@ let
   #   project          - `agy --project <name>` (set to null to omit `--project`)
   #   workingDir       - Working directory for `agy`
   #   addDirs          - Optional list of extra directories passed via `--add-dir`
+  #   readOnlyDirs     - Optional list of directories mounted read-only via `bwrap` (`EROFS`)
   #   model            - `agy --model <name>`
   #   timeout          - `agy --print-timeout <duration>`
   #   skill            - Optional skill name (used in the default prompt if `prompt` is omitted)
@@ -49,6 +50,30 @@ let
         "Copy or move this file into the knowledgebase and embed or link it in the"
         "target daily note or list entry."
       ];
+    };
+
+    "!x-AdTmrv-2OTOyVqUpji-yoKLT4pH8R4D7F1kERe_tg" = {
+      name = "Ask";
+      project = "Knowledgebase";
+      workingDir = "/home/kay/knowledgebase";
+      addDirs = [ "/home/kay/workspace" ];
+      readOnlyDirs = [
+        "/home/kay/knowledgebase"
+        "/home/kay/workspace"
+      ];
+      model = "gemini-helium-medium";
+      prompt = ''
+        Answer the user's question by searching and reading local context across both:
+        - `/home/kay/knowledgebase` (the personal Obsidian Knowledgebase vault: notes, projects, daily notes, lists, and attachments)
+        - `/home/kay/workspace` (all local project repositories, including `homelab`, `Kleinanzeigen`, and any future repos — list `/home/kay/workspace` dynamically whenever a question may relate to a project repo, then check its `README.md`, `docs/`, `AGENTS.md`, and relevant configs or source files).
+        Stay strictly read-only everywhere: NEVER create, edit, move, or delete any file in `/home/kay/knowledgebase` or `/home/kay/workspace` (including daily notes, `_Meta/log.md`, or `attachments/`), NEVER run mutating `git` or `gh` commands (no `commit`, `push`, `pull`, `gh issue create/edit`), and NEVER modify external systems. If the user asks to capture a note, create a GitHub issue, or edit something, politely decline and point them to the appropriate room (`Knowledgebase Input`, `Homelab`, or `Kleinanzeigen`).
+        Never read or echo local secrets, tokens, or credential files (`.env`, `.secrets`, `~/.aws`, `~/.config/gh`).
+        Cite your sources clearly: for Knowledgebase notes, include the full `/home/kay/knowledgebase/...` path so the bridge turns it into a clickable Obsidian link; for project repos, cite `<repo>: <relative-path>` (e.g. `homelab: docs/architecture.md`). If the answer is not found in the vault or repos, say so clearly and separate any general background knowledge from local facts.
+        Reply in the same language as the user's question (German or English), concisely and cleanly formatted for Matrix chat (no Markdown `file://` or `conversation://` links).
+      '';
+      attachmentPrompt = ''
+        Inspect this attached image/file only as context to answer the user's question — do NOT copy or move it into `/home/kay/knowledgebase` or `/home/kay/workspace`.
+      '';
     };
 
     "!jFAS6kMqOnUPiAO8GW5Az4AvV_V-dNVaX7SFcZ_oJoQ" = {
@@ -139,6 +164,7 @@ in
       SPEACHES_URL = "http://10.1.23.12:8000/v1/audio/transcriptions";
       SPEACHES_MODEL = "deepdml/faster-whisper-large-v3-turbo-ct2";
       AGY_BIN = "/home/kay/.local/bin/agy";
+      BWRAP_BIN = "${pkgs.bubblewrap}/bin/bwrap";
       ROUTES_FILE = "${routesFile}";
       STATE_DIR = "/home/kay/.local/state/agy-matrix-bridge";
       NTFY_ALERT_URL = "http://10.1.23.184:2586/homelab-alerts";

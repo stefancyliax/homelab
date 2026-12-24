@@ -50,6 +50,7 @@ class RoomRoute:
     timeout: str
     subprocess_timeout: float
     add_dirs: tuple[Path, ...] = ()
+    read_only_dirs: tuple[Path, ...] = ()
     skill: str | None = None
     prompt: str | None = None
     attachment_prompt: str | None = None
@@ -62,7 +63,7 @@ def _opt_str(value: Any) -> str | None:
     return text or None
 
 
-def _parse_add_dirs(value: Any, *, field_label: str) -> tuple[Path, ...]:
+def _parse_dir_list(value: Any, *, field_label: str) -> tuple[Path, ...]:
     if value is None:
         return ()
     if not isinstance(value, list):
@@ -102,8 +103,11 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
         working_dir = Path(_opt_str(spec.get("workingDir")) or default_working_dir)
         model = _opt_str(spec.get("model")) or default_model
         timeout = _opt_str(spec.get("timeout")) or default_timeout
-        add_dirs = _parse_add_dirs(
+        add_dirs = _parse_dir_list(
             spec.get("addDirs"), field_label=f"addDirs for {room_key} in {routes_file}"
+        )
+        read_only_dirs = _parse_dir_list(
+            spec.get("readOnlyDirs"), field_label=f"readOnlyDirs for {room_key} in {routes_file}"
         )
         routes[room_key] = RoomRoute(
             room_id=room_key,
@@ -114,6 +118,7 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
             timeout=timeout,
             subprocess_timeout=parse_duration_seconds(timeout, default=300.0) + 60.0,
             add_dirs=add_dirs,
+            read_only_dirs=read_only_dirs,
             skill=_opt_str(spec.get("skill")),
             prompt=_opt_str(spec.get("prompt")),
             attachment_prompt=_opt_str(spec.get("attachmentPrompt")),
@@ -141,6 +146,7 @@ class Config:
     media_dir: Path
     ntfy_alert_url: str
     hostname: str
+    bwrap_bin: str | None = None
     obsidian: ObsidianLinkConfig | None = None
 
     @classmethod
@@ -192,6 +198,7 @@ class Config:
             media_dir=media_dir,
             ntfy_alert_url=os.environ.get("NTFY_ALERT_URL", "").strip(),
             hostname=os.uname().nodename,
+            bwrap_bin=os.environ.get("BWRAP_BIN", "").strip() or None,
             obsidian=obsidian_cfg,
         )
 
@@ -450,6 +457,11 @@ def build_prompt(
     lines: list[str] = []
     if is_followup:
         lines.append(f"Follow-up message from Matrix ({msg_kind}, {timestamp_iso}):")
+        if route.read_only_dirs:
+            ro_list = ", ".join(str(p) for p in route.read_only_dirs)
+            lines.append(
+                f"Reminder: stay strictly read-only on {ro_list} and do not modify files or external state."
+            )
     else:
         if route.prompt:
             lines.append(route.prompt)
@@ -669,7 +681,7 @@ def format_matrix_reply(
     obsidian: ObsidianLinkConfig | None = None,
 ) -> tuple[str, str]:
     """Return (plain_body, html_body) for a Matrix reply."""
-    summary = agy_response.strip() or "Captured."
+    summary = agy_response.strip() or "No response."
     plain_summary, html_summary = render_text_with_obsidian_links(summary, obsidian)
     if transcript is not None:
         plain = f'🎤 "{transcript}"\n\n{plain_summary}'
@@ -690,6 +702,52 @@ class QueuedEvent:
     batch_token: str
     is_last_in_batch: bool = True
     pending_reaction_id: str | None = None
+
+
+def build_agy_command(
+    config: Config,
+    route: RoomRoute,
+    prompt: str,
+    conversation_id: str | None,
+) -> list[str]:
+    """Build the `agy -p` command, optionally wrapped in `bwrap` for kernel read-only mounts."""
+    agy_cmd = [config.agy_bin]
+    if route.project:
+        agy_cmd.extend(["--project", route.project])
+    agy_cmd.extend(
+        [
+            "--model",
+            route.model,
+            "--dangerously-skip-permissions",
+            "--print-timeout",
+            route.timeout,
+            "--output-format",
+            "json",
+            "--add-dir",
+            str(config.media_dir),
+        ]
+    )
+    for extra_dir in route.add_dirs:
+        agy_cmd.extend(["--add-dir", str(extra_dir)])
+    if conversation_id:
+        agy_cmd.extend(["--conversation", conversation_id])
+    agy_cmd.extend(["-p", prompt])
+
+    if not route.read_only_dirs:
+        return agy_cmd
+
+    bwrap_bin = config.bwrap_bin or shutil.which("bwrap")
+    if not bwrap_bin:
+        raise RuntimeError(
+            f"Room {route.name} configures readOnlyDirs, but bwrap is not configured or found in PATH"
+        )
+
+    cmd = [bwrap_bin, "--dev-bind", "/", "/"]
+    for ro_dir in route.read_only_dirs:
+        ro_str = str(ro_dir)
+        cmd.extend(["--ro-bind", ro_str, ro_str])
+    cmd.extend(["--chdir", str(route.working_dir), "--die-with-parent", "--", *agy_cmd])
+    return cmd
 
 
 class MatrixBridge:
@@ -941,37 +999,23 @@ class MatrixBridge:
         self, route: RoomRoute, prompt: str, conversation_id: str | None
     ) -> AgyResult:
         self.config.media_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [self.config.agy_bin]
-        if route.project:
-            cmd.extend(["--project", route.project])
-        cmd.extend(
-            [
-                "--model",
-                route.model,
-                "--dangerously-skip-permissions",
-                "--print-timeout",
-                route.timeout,
-                "--output-format",
-                "json",
-                "--add-dir",
-                str(self.config.media_dir),
-            ]
-        )
-        for extra_dir in route.add_dirs:
-            cmd.extend(["--add-dir", str(extra_dir)])
-        if conversation_id:
-            cmd.extend(["--conversation", conversation_id])
-        cmd.extend(["-p", prompt])
+        for ro_dir in route.read_only_dirs:
+            if not ro_dir.is_dir():
+                raise RuntimeError(
+                    f"Configured readOnlyDir {ro_dir} for room {route.name} does not exist"
+                )
+        cmd = build_agy_command(self.config, route, prompt, conversation_id)
 
         env = os.environ.copy()
         env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
 
         LOG.info(
-            "Running agy (room=%s, project=%s, cwd=%s, model=%s, resume=%s)",
+            "Running agy (room=%s, project=%s, cwd=%s, model=%s, ro=%s, resume=%s)",
             route.name,
             route.project or "-",
             route.working_dir,
             route.model,
+            ",".join(str(p) for p in route.read_only_dirs) if route.read_only_dirs else "-",
             conversation_id or "new",
         )
         proc = await asyncio.create_subprocess_exec(
@@ -1344,13 +1388,14 @@ class MatrixBridge:
         else:
             for route in self.config.rooms.values():
                 LOG.info(
-                    "Configured room %s (%s): project=%s, cwd=%s, skill=%s, model=%s",
+                    "Configured room %s (%s): project=%s, cwd=%s, skill=%s, model=%s, ro=%s",
                     route.room_id,
                     route.name,
                     route.project or "-",
                     route.working_dir,
                     route.skill or "-",
                     route.model,
+                    ",".join(str(p) for p in route.read_only_dirs) if route.read_only_dirs else "-",
                 )
 
         worker = asyncio.create_task(self.worker_loop(), name="agy-worker")
