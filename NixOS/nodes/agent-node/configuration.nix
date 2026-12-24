@@ -201,11 +201,6 @@ in
     group = "kay";
     home = "/home/kay";
     hashedPassword = "!";
-    # The herdr desktop app connects to the node over SSH as kay, with its own key (not
-    # stefan's, which would also open the admin account with its passwordless sudo)
-    openssh.authorizedKeys.keys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEv48jeL9NhGVJcl+39fzcX4yfbjX3j192n/JDPFDddB herdr → kay@agent-node"
-    ];
     # User manager without a login: Hermes' gateway (a systemd user service) and cron, and
     # the agents' long-running processes
     linger = true;
@@ -227,7 +222,6 @@ in
 
   # ── Agent tooling ───────────────────────────────────────────────────────────────────
   # The dev tools for the agents (nix-ld, node, python, ...) come from modules/hermes.nix.
-  # No herdr package: the herdr desktop app brings its own backend (herdr-core).
   environment.systemPackages = [
     # Obsidian Sync without the desktop app (`ob` CLI). Only in nixos-unstable so far,
     # so it comes from the nixpkgs-claude input. Bump with `nix flake update nixpkgs-claude`.

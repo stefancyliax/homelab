@@ -1,4 +1,4 @@
-{ config, lib, pkgs, pkgs-claude, herdr, ... }:
+{ config, lib, pkgs, pkgs-claude, ... }:
 
 {
   imports = [
@@ -34,7 +34,6 @@
   environment.systemPackages = [
     pkgs.git
     pkgs-claude.claude-code
-    herdr # from the herdr flake input, see flake.nix
     pkgs.lm_sensors # `sensors`, to see which chips and fans the board exposes
   ];
 }

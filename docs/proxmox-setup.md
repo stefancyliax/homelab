@@ -47,7 +47,7 @@ Passed-through disks cannot be snapshotted by Proxmox; a VM with one attached on
 | NVMe SSD | Proxmox OS, `local` (100 GB) and `local-lvm` (~400 GB, all guest disks) |
 | SATA SSD | Passed through by-id to `agent-tools-node` (Garage data), XFS |
 | 6 TB HDD | Passed through by-id to `storage-node` (bulk/media), btrfs labelled `data`, mounted at `/mnt/data` |
-| 1 TB HDD | 🔲 Planned: passed through by-id to `storage-node` (scratch), XFS |
+| 1 TB HDD | Passed through by-id to `storage-node` (scratch), XFS labelled `scratch`, mounted at `/mnt/scratch` |
 | 2 TB HDD | Passed through by-id to `storage-node` (local backup copy of important shares, for now also the media library), btrfs labelled `backup`, mounted at `/mnt/backup` |
 
 Proxmox is installed with ext4/LVM; the 100 GB root (and with it `local`) is set through the installer's `maxroot` option, and `local-lvm` takes the rest.

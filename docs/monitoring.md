@@ -6,7 +6,7 @@ This document describes the monitoring and observability strategy for the homela
 
 ## Overview
 
-The monitoring stack will be hosted within the `infra-stack` on the Infrastructure Node. Keeping it in the infrastructure layer ensures visibility into the entire cluster remains available even if the main application services go down.
+The monitoring stack runs within the `infra-stack` on the Infrastructure Node. Keeping it in the infrastructure layer ensures visibility into the entire cluster remains available even if the main application services go down.
 
 ## Components
 
@@ -25,7 +25,7 @@ VictoriaMetrics acts as the unified metrics backbone for the entire homelab, rep
 | Comin nodes | 4243 | GitOps deployment status (pull success, current revision) |
 | Docker daemon | 9323 | Engine-level container counts and daemon telemetry |
 | cAdvisor | 9280 | Per-container Docker CPU, memory (working set, RSS, page cache), network, and disk I/O (`--docker_only=true`) |
-| Node Exporters | 9100 | Hardware telemetry (CPU, RAM, disk) from all NixOS nodes (including `gpu-worker`; not `hermes-node`, which is being retired) |
+| Node Exporters | 9100 | Hardware telemetry (CPU, RAM, disk) from all NixOS nodes (including `gpu-worker`) |
 
 ### Grafana
 
@@ -43,7 +43,6 @@ Grafana connects to VictoriaMetrics as its primary Prometheus-compatible data so
 | Proxmox Cluster | VictoriaMetrics | Hypervisor resource allocation and VM metrics (`proxmox.json`) |
 | Host Hardware | VictoriaMetrics | CPU usage, wall power draw, temperatures and fan speed of `vault`, `phil`, `nuc` and `gpu-worker`, one panel per metric (`proxmox_hardware.json`) |
 | Commute Time | VictoriaMetrics | Travel time and route distance to work and home from the Home Assistant travel time sensors, plus a 30-day heatmap per 15-minute slot. Needs the `marcusolsson-hourly-heatmap-panel` plugin, preinstalled through `GF_PLUGINS_PREINSTALL` (`commute_time.json`) |
-| Home Assistant Sensors | VictoriaMetrics | Temperature, energy, and sensor trends over time |
 | Homelab Logs | Loki | All logs from every node (systemd journal and Docker containers): volume per host, error and warning counts, and a searchable log stream. Filter by source, host, unit, container, level (Loki's `detected_level`) or a regex (`logs.json`) |
 
 ### Loki & Alloy
@@ -75,7 +74,7 @@ Maintain `infra-stack/victoriametrics/scrape.yml` defining:
 
 ### 3. Enable Node Exporters
 
-On each NixOS VM, enable `node_exporter` (port 9100) and `services.cadvisor` (port 9280, avoiding `:8080` collisions with `nocodb` and `llama-swap`, with `--docker_only=true`, `--containerd=/run/docker/containerd/containerd.sock`, and `--store_container_labels=false`; leave `--containerd-namespace` at its default `k8s.io` so cAdvisor's Docker factory—which hardcodes `moby` internally—claims containers with their real names rather than the containerd factory claiming them by hex ID) via `NixOS/common.nix`. Docker daemon engine metrics are also exposed on port 9323.
+On each NixOS VM, enable `node_exporter` (port 9100) and `services.cadvisor` (port 9280, avoiding `:8080` collisions with `llama-swap`, with `--docker_only=true`, `--containerd=/run/docker/containerd/containerd.sock`, and `--store_container_labels=false`; leave `--containerd-namespace` at its default `k8s.io` so cAdvisor's Docker factory—which hardcodes `moby` internally—claims containers with their real names rather than the containerd factory claiming them by hex ID) via `NixOS/common.nix`. Docker daemon engine metrics are also exposed on port 9323.
 
 VMs cannot see the host's sensors, so the Proxmox hosts `phil` and `vault` run their own `node_exporter` for CPU, board, NVMe and disk temperatures (`node_hwmon_temp_celsius`). This is set up by hand on each host, not GitOps-managed:
 

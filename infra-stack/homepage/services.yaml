@@ -52,10 +52,6 @@
         href: https://artifacts.home.stefancyliax.de/home-assistant-migration/
         icon: mdi-home-switch-outline
         description: Home Assistant Migration Tracker
-    - NixOS 26.05 Rollout:
-        href: https://artifacts.home.stefancyliax.de/reports/nixos-2605-rollout.html
-        icon: nixos
-        description: Deployment report for the 26.05 upgrade
     - NUC Setup:
         href: https://artifacts.home.stefancyliax.de/nuc-setup.html
         icon: mdi-checkbox-marked-outline
@@ -74,10 +70,6 @@
         href: https://homeassistant.home.stefancyliax.de
         icon: home-assistant
         description: Home Automation Hub
-    - NocoDB:
-        href: https://nocodb.home.stefancyliax.de
-        icon: nocodb
-        description: Database Platform
     - Paperless-ngx:
         href: https://paperless.home.stefancyliax.de
         icon: paperless-ngx
@@ -94,10 +86,6 @@
         href: https://jellyfin.home.stefancyliax.de
         icon: jellyfin
         description: Media Server
-    - Syncthing (Hermes):
-        href: https://syncthing-hermes-node.home.stefancyliax.de
-        icon: syncthing
-        description: Sync Obsidian Vault
     - Executor:
         href: https://executor.home.stefancyliax.de
         icon: mdi-connection
@@ -118,10 +106,6 @@
         href: https://matrix.home.stefancyliax.de/_matrix/client/versions
         icon: matrix
         description: Synapse homeserver (chat with Hermes via Element)
-    - Hermes Chat:
-        href: http://100.98.194.7:9119/chat
-        icon: robot
-        description: AI Agent Chat Interface
 
 - Fallback:
     - Proxmox Datacenter Manager:

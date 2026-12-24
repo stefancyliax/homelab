@@ -115,7 +115,7 @@ The application stacks are split across VMs to prevent monolithic failures:
 - **`infra-stack/`** → Infrastructure Node — foundational services (ZeroByte, Homepage, monitoring).
 - **`services-stack/`** → Services Node — user-facing applications (Paperless, Grimmory, etc.).
 - **`storage-stack/`** → Storage Node on `vault` — NextExplorer, Jellyfin, scanner service. 🔲 Planned: BamBuddy.
-- **`agent-tools-stack/`** → Agent Tools Node on `vault` — Hindsight with its embedding service (EmbeddingGemma 2) and extraction SLM (Gemma 4 E2B), Speaches (STT), NocoDB, Synapse, Executor, and the shared Agent Browser (Chromium + Playwright MCP). 🔲 Planned: pilot.
+- **`agent-tools-stack/`** → Agent Tools Node on `vault` — Hindsight with its embedding service (EmbeddingGemma 2) and extraction SLM (Gemma 4 E2B), Speaches (STT), Synapse, Executor, and the shared Agent Browser (Chromium + Playwright MCP). 🔲 Planned: pilot.
 - **`work-tools-stack/`** → Work Tools Node on `phil` — Hindsight (work instance).
 - **`frigate-stack/`** → Frigate Node on `phil` — empty so far. 🔲 Planned: Frigate.
 
@@ -146,7 +146,7 @@ A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner in
 Weekly NixOS flake updates are handled declaratively on `agent-node` by `NixOS/modules/nixos-flake-updater.nix` (replacing the retired `.github/workflows/update-runner.yml` workflow):
 
 - **Schedule:** Every Sunday at 08:00 `Europe/Berlin` (`Persistent = true`), running as `kay`.
-- **Scope:** Updates all lockfile inputs (`nixpkgs`, `nixpkgs-unstable`, `nixpkgs-runner`, `nixpkgs-claude`, `agenix`, `comin`) inside a temporary detached Git worktree so `/home/kay/workspace/homelab` stays clean and `chore/flake-update` never blocks `agy-github-worker`. Also checks `herdrdev/herdr` GitHub releases as a read-only FYI (without auto-editing the pinned tag in `NixOS/flake.nix`).
+- **Scope:** Updates all lockfile inputs (`nixpkgs`, `nixpkgs-unstable`, `nixpkgs-runner`, `nixpkgs-claude`, `agenix`, `comin`) inside a temporary detached Git worktree so `/home/kay/workspace/homelab` stays clean and `chore/flake-update` never blocks `agy-github-worker`.
 - **Evidence & Risk Analysis:** Captures before/after per-node `nix eval` snapshots (kernel, `systemd`, Docker, Alloy, cAdvisor, Tailscale, Comin, Garage, Samba, Nvidia, `llama-swap`, `llama-cpp`, `github-runner`, `environment.systemPackages`, and `config.warnings`), runs `./NixOS/check-nodes.sh`, and invokes `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-flake-update/` to write an English breaking-change analysis and a `1–10` Risk assessment.
 - **Rolling PR & Notifications:** Opens or updates a single Ready-for-Review PR on `chore/flake-update` as `bot-stefancyliax` (automatically triggering `nixos-check.yml`), including failed evaluations clearly flagged as Risk `9–10` with error diagnosis. Posts a concise German summary with the Risk score and PR link to the `Homelab` Matrix room via `@agy`, and alerts `ntfy` (`homelab-alerts`) on unexpected runtime errors.
 
@@ -363,7 +363,6 @@ Mark the service as enrolled in the table below.
 | Paperless-ngx | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Via `allauth.socialaccount.providers.openid_connect`, `client_secret_basic`, no PKCE |
 | Paperless-GPT | ❌ None | ✅ Enrolled | Auth Proxy | Protected via Authelia forward_auth |
 | ZeroByte | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Provider registered in the UI (Settings → Organization → Single Sign-On), provider ID `authelia`. Needs `BASE_URL` on HTTPS and Authelia in `TRUSTED_ORIGINS`; `client_secret_basic`, PKCE |
-| NocoDB | ✅ Native | ✅ Enrolled | Auth Proxy | Protected via Authelia forward_auth (OIDC Enterprise-only) |
 | Grimmory | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
 | NextExplorer | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
 | Hindsight UI | ❌ None | ✅ Enrolled | Reverse proxy | Protected via Authelia forward_auth |
@@ -380,7 +379,6 @@ Mark the service as enrolled in the table below.
 | Frigate | ❌ None | 🔲 Planned | Reverse proxy | Needs auth proxy in front |
 | **Dedicated VMs / Nodes** | | | | |
 | Home Assistant | ✅ Native | 🔲 Planned | OAuth2/OIDC | Via auth provider integration |
-| Syncthing (Hermes Node) | ✅ Native | ⏭️ Skip | Direct proxy | Built-in authentication, accessible via Tailscale / Caddy |
 | Proxmox VE | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OpenID Connect realm, username-claim set to `preferred_username` |
 
 ### Implementation Notes
@@ -395,6 +393,6 @@ Mark the service as enrolled in the table below.
 Monitoring the health and status of deployments is managed using VictoriaMetrics and Grafana.
 
 - **Comin metrics:** Comin nodes export GitOps status metrics on port 4243, which VictoriaMetrics scrapes to track pull-based deployment success and revision history.
-- **Deployment dashboards:** Grafana will visualize deployment frequency, success/failure rates, and current running revisions across the cluster.
+- **Deployment dashboards:** Grafana visualizes rollout status, Comin failures, pending reboots, and current running revisions across the cluster via the provisioned `NixOS Fleet Versions` dashboard (`nixos_versions.json`).
 
 See [monitoring.md](monitoring.md) for the full monitoring stack design.

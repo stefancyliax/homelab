@@ -22,7 +22,7 @@ Some services run on dedicated VMs or specialized hardware — these are noted b
 | [Proxmox Datacenter Manager](https://pdm.proxmox.com/docs/) | Appliance VM (`phil`) | ✅ Running |
 | Scanner service (HP ScanJet Pro 2600 f1) | Docker Compose (`storage-stack`, `storage-node` on `vault`) | ✅ Functional |
 | ~~[n8n](https://n8n.io/)~~ | Docker Compose (`services-stack`) | ❌ Removed |
-| [NocoDB](https://nocodb.com/) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
+| ~~[NocoDB](https://nocodb.com/)~~ | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ❌ Removed |
 | ~~[Stirling PDF](https://github.com/Stirling-Tools/Stirling-PDF)~~ | Docker Compose (`services-stack`) | ❌ Dropped |
 | [Grimmory](https://github.com/grimmory-tools/grimmory) | Docker Compose (`services-stack`) | ✅ Functional |
 | ~~[Open-WebUI](https://github.com/open-webui/open-webui)~~ | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ❌ Removed |
@@ -44,7 +44,7 @@ Some services run on dedicated VMs or specialized hardware — these are noted b
 | Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
 | Embedding Service (`google/embeddinggemma-2`) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
 | Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
-| Hermes Chat | Native service (`hermes-node`) | 🚧 Deployed — 🔲 move to `agent-node` planned, not set up there yet (upstream install as user `kay`, Nous Portal) |
+| ~~Hermes Chat~~ | ~~Native service (`hermes-node`)~~ | ❌ Removed — `hermes-node` retired; Hermes on `agent-node` still planned (upstream install as user `kay`, Nous Portal) |
 | [nvtop](https://github.com/Syllo/nvtop) | Native NixOS package (`gpu-worker`) | ✅ Deployed |
 
 ### Supporting Infrastructure & Databases

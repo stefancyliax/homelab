@@ -12,7 +12,7 @@ Use this skill when `nixos-flake-updater` runs on `agent-node` to analyze a week
 1. **Read-only analysis only:**
    - Do **NOT** modify files, do **NOT** run `git commit` or `git push`, and do **NOT** create or edit GitHub PRs. The `nixos-flake-updater` wrapper handles all Git and GitHub operations deterministically.
 2. **Ground every claim in actual evidence and repo config:**
-   - Read the structured evidence report provided in the prompt (updated inputs, per-node before/after package versions, `config.warnings` diff, `./NixOS/check-nodes.sh` output, `comin`/`agenix` commit lists, and `herdr` FYI).
+   - Read the structured evidence report provided in the prompt (updated inputs, per-node before/after package versions, `config.warnings` diff, `./NixOS/check-nodes.sh` output, and `comin`/`agenix` commit lists).
    - Inspect relevant files under `NixOS/` (`flake.nix`, `common.nix`, `modules/*.nix`, `nodes/*/configuration.nix`) and `docs/` (`architecture.md`, `deployment.md`, `gpu-worker.md`, `monitoring.md`) whenever a component changed so every breaking-change note maps directly to this homelab's actual configuration.
    - Never fabricate version numbers, commit hashes, or breaking changes that are not supported by the diff or upstream behavior.
 3. **Language convention:**
@@ -23,7 +23,7 @@ Use this skill when `nixos-flake-updater` runs on `agent-node` to analyze a week
 
 Cross-check every changed input and component against these real setup quirks:
 
-1. **Cluster-wide base (`NixOS/common.nix` — all 11 nodes):**
+1. **Cluster-wide base (`NixOS/common.nix` — all 10 nodes):**
    - **Kernel / `systemd` / `glibc`:** Note minor/major bumps and explicitly flag whether nodes will have a pending reboot after Comin deploys.
    - **Docker + cAdvisor (`services.cadvisor`):** Docker 29 uses the containerd snapshotter (`/run/docker/containerd/containerd.sock`), and cAdvisor relies on the default `k8s.io` containerd namespace quirk so its Docker factory claims containers by real name rather than hex ID. Flag major/minor Docker or cAdvisor bumps that could affect container metrics or daemon startup.
    - **Grafana Alloy (`services.alloy`):** Ships `systemd-journal` and Docker logs to Loki (`10.1.23.184:3100`) using `/etc/alloy/config.alloy`. Flag breaking config/block changes.
@@ -46,8 +46,6 @@ Cross-check every changed input and component against these real setup quirks:
 7. **New `config.warnings` / failed assertions / `./NixOS/check-nodes.sh` failures:**
    - Explain every newly introduced NixOS warning and its concrete fix path.
    - If `./NixOS/check-nodes.sh` failed, diagnose the exact root cause from the error trace, list which nodes failed, and suggest the concrete fix (noting `@bot-stefancyliax` can be mentioned on the PR to apply a fix).
-8. **Tag-pinned `herdr` FYI:**
-   - If the evidence includes a newer `herdrdev/herdr` release tag, mention it briefly as an informational note (it is not changed by this PR).
 
 ## Risk Assessment Rubric (`1–10`)
 
@@ -104,6 +102,6 @@ chore(nixos): weekly flake update (YYYY-MM-DD)
 - `./NixOS/check-nodes.sh`: <✅ Passed (all N nodes evaluated cleanly) OR ❌ Failed on ...>
 
 ## Operational Notes / Manual Steps
-- <Reboots expected, `gpu-worker` uncached CUDA compile notice, `github-runner` release notes / 30-day window, `herdr` newer release FYI, or "None required.">
+- <Reboots expected, `gpu-worker` uncached CUDA compile notice, `github-runner` release notes / 30-day window, or "None required.">
 <<<END_PR_BODY>>>
 ```

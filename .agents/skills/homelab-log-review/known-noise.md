@@ -11,7 +11,6 @@ Patterns listed here are expected in normal homelab operation and should be **fi
   - **`services-node` / `paperless-gpt`:** `Failed to get response from vision model ... network error: failed to reach API server` and `OCR processing failed ... failed to reach API server` when `gpu-worker` is offline.
     - *Still flag:* if `gpu-worker` was online during the window, or if non-network errors appear (e.g. auth, 500s, crashes).
   - **`agent-tools-node` / `hindsight`:** `openai.APIConnectionError` / connection errors on `reflect` or `qwen3.6-35b` tool calls targeting `http://100.90.253.20:8080/v1` while `gpu-worker` is offline.
-- **`hermes-node`:** Being retired in favor of `agent-node`. Being offline or having legacy chatter is expected.
 
 ## Routine NixOS / Comin & Docker Stack Restarts
 

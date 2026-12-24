@@ -32,10 +32,9 @@ Use `docs/architecture.md` as the source of truth if the fleet changes. Currentl
 
 - **Always-on nodes (expected to emit logs in every 24h window):**
   - `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `work-tools-node`, `runner-node`, `frigate-node`
-- **Optionally offline / retiring nodes (zero logs = expected, NOT an alert):**
+- **Optionally offline nodes (zero logs = expected, NOT an alert):**
   - `gpu-worker` (powered on via Wake-on-LAN only when needed)
   - `nuc` (bare-metal dev workstation, may be off)
-  - `hermes-node` (being retired)
 
 ## Daily Review Workflow
 

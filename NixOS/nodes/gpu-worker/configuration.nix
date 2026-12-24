@@ -1,4 +1,4 @@
-{ config, lib, options, pkgs, herdr, ... }:
+{ config, lib, options, pkgs, ... }:
 
 {
   imports = [
@@ -68,9 +68,6 @@
     # GPU diagnostics
     pciutils         # lspci
     nvtopPackages.nvidia
-
-    # Terminal workspace for coding agents (from the herdr flake input, see flake.nix)
-    herdr
   ];
 
   # Allow unfree packages (required for Nvidia drivers)
