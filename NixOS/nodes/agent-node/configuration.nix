@@ -13,7 +13,7 @@ let
     fi
   '');
 
-  mkKbService = { name, description, prompt }: {
+  mkKbService = { name, description, prompt, guardInbox ? false }: {
     inherit description;
     after = [ "network-online.target" "obsidian-sync.service" ];
     wants = [ "network-online.target" ];
@@ -24,7 +24,7 @@ let
       WorkingDirectory = "/home/kay/knowledgebase";
       ExecStart = toString (pkgs.writeShellScript "kb-${name}" ''
         export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
-        exec /home/kay/.local/bin/agy \
+        exec ${lib.optionalString guardInbox ''${pkgs.python3}/bin/python3 ${./kb_triage_guard.py} --inbox-dir "/home/kay/knowledgebase/00 Inbox" -- ''}/home/kay/.local/bin/agy \
           --project Knowledgebase \
           --model gemini-helium-medium \
           --dangerously-skip-permissions \
@@ -261,11 +261,23 @@ in
   # Scheduled agy -p runs as kay in /home/kay/knowledgebase (requires the `Knowledgebase`
   # project to be registered in agy; skills live in _Meta/Skills/ so Obsidian Sync
   # replicates them and are symlinked into ~/knowledgebase/.agents/skills below).
+  # kb-triage-daily-notes (02:00) and kb-enrich-my-inbox (03:00) stay separate timers;
+  # triage creates unenriched stubs only, enforced both via prompt instructions and a
+  # deterministic post-triage guard (kb_triage_guard.py) that resets any premature
+  # `enriched: true` -> `enriched: false` on newly created `00 Inbox/` notes.
   # Output goes to journald -> Loki; failures alert ntfy (homelab-alerts).
   systemd.services.kb-triage-daily-notes = mkKbService {
     name = "triage-daily-notes";
     description = "Knowledgebase: triage daily notes and sanitize inbox";
-    prompt = "Triage daily notes and after this run the sanitize inbox script";
+    guardInbox = true;
+    prompt = lib.concatStringsSep " " [
+      "Triage daily notes using the daily-notes-triage skill."
+      "For every newly created note in 00 Inbox/, create only a minimal unenriched stub with enriched: false"
+      "(NEVER set enriched: true, and do not copy enriched: true from existing inbox notes)."
+      "Do not perform deep enrichment, add ## Content / Clippings, or download product images —"
+      "leave all enrichment and product image downloads strictly to kb-enrich-my-inbox."
+      "After triaging, run python3 _Meta/Scripts/sanitize_inbox.py."
+    ];
   };
   systemd.timers.kb-triage-daily-notes =
     mkKbTimer "Knowledgebase: triage daily notes" "*-*-* 02:00:00";
@@ -273,7 +285,12 @@ in
   systemd.services.kb-enrich-my-inbox = mkKbService {
     name = "enrich-my-inbox";
     description = "Knowledgebase: enrich new inbox items";
-    prompt = "Enrich the new items in my inbox";
+    prompt = lib.concatStringsSep " " [
+      "Enrich unenriched items in 00 Inbox/ (processed: false and enriched not true) using the inbox-enricher skill."
+      "For physical products, also apply the product-enricher skill to download 1-3 product photos locally"
+      "via python3 _Meta/Scripts/download_image.py and embed them (plus set the cover property per vault conventions)."
+      "Always keep processed: false and set enriched: true only after enrichment is complete."
+    ];
   };
   systemd.timers.kb-enrich-my-inbox =
     mkKbTimer "Knowledgebase: enrich new inbox items" "*-*-* 03:00:00";
