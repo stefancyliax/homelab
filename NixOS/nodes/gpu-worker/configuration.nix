@@ -1,4 +1,4 @@
-{ config, pkgs, herdr, ... }:
+{ config, lib, options, pkgs, herdr, ... }:
 
 {
   imports = [
@@ -12,6 +12,16 @@
   boot.loader.efi.canTouchEfiVariables = true;
 
   networking.hostName = "gpu-worker";
+
+  # llama-cpp with CUDA is not in the binary cache and compiles here, which can take longer
+  # than Comin's default build timeout of 30 minutes.
+  services.comin = {
+    buildTimeout = 4 * 60 * 60;
+  } // lib.optionalAttrs (options.services.comin ? buildAttemptsLimit) {
+    # Newer Comin versions retry a failed build forever by default. The check keeps this
+    # evaluating with versions that don't have the option yet.
+    buildAttemptsLimit = 3;
+  };
 
   # Enable Tailscale
   services.tailscale.enable = true;
