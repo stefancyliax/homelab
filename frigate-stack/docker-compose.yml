@@ -1,4 +1,42 @@
 ## Frigate Stack
 # Runs on frigate-node (phil). Services are added one at a time, see docs/services.md.
+# Needs the Iris Xe passed through to the VM, see docs/proxmox-setup.md#igpu-passthrough.
 
-services: {}
+services:
+  # Benchmark: Gemma 4 E2B on the Iris Xe, to decide whether it replaces hindsight-llm in the
+  # agent-tools-stack (CPU on vault). Hindsight does not use this instance yet.
+  # Downloads the GGUF (~3.5 GB) on first start.
+  hindsight-llm-gpu:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan-b13642
+    container_name: hindsight-llm-gpu
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    devices:
+      # Only the render node: /dev/dri also holds the VM's virtual display
+      - /dev/dri/renderD128:/dev/dri/renderD128
+    environment:
+      LLAMA_ARG_HOST: 0.0.0.0
+      LLAMA_ARG_PORT: "8080"
+      LLAMA_ARG_HF_REPO: bartowski/google_gemma-4-E2B-it-GGUF
+      LLAMA_ARG_HF_FILE: google_gemma-4-E2B-it-Q4_K_M.gguf
+      LLAMA_ARG_ALIAS: gemma-4-e2b-it
+      LLAMA_ARG_N_GPU_LAYERS: "99"
+      LLAMA_ARG_CTX_SIZE: "32768"
+      # Faster off than on with Iris Xe. The KV cache has to stay at the default f16 then,
+      # llama.cpp refuses a quantized one without flash attention.
+      LLAMA_ARG_FLASH_ATTN: "off"
+      LLAMA_ARG_THINK_BUDGET: "512"
+      LLAMA_ARG_N_PARALLEL: "1"
+    volumes:
+      - llama_models:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      # Covers the model download on first start
+      start_period: 30m
+
+volumes:
+  llama_models:
