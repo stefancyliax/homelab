@@ -136,6 +136,7 @@ let
       name = "Food Tracker";
       project = "Knowledgebase";
       workingDir = "/home/kay/knowledgebase";
+      model = "gemini-helium-medium";
       skill = "food-logging";
       prompt = lib.concatStringsSep " " [
         "Use the `food-logging` skill to handle this incoming Matrix message: log what was eaten or drunk"
