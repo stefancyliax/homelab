@@ -79,6 +79,16 @@ actions:
 mode: single
 ```
 
+## Agent Access (MCP via Executor)
+
+Home Assistant's built-in **Model Context Protocol Server** integration (`/api/mcp`) is exposed to AI agents through [Executor](architecture.md#agent-tools-node-nixos-vm) as the `home-assistant` app (source tracked in `agent-tools-stack/executor-apps/home-assistant/`).
+
+| Aspect | Detail |
+|---|---|
+| Upstream endpoint | `https://homeassistant.home.stefancyliax.de/api/mcp` (via Caddy, no Authelia `forward_auth`) |
+| Authentication | Shared app-level Long-Lived Access Token (`Authorization: Bearer <token>`), restricted to `homeassistant.home.stefancyliax.de` via Executor credential placement (`hosts` + `bearer`) and verified by `mcpHealth` |
+| Approvals | Only tools marked `destructiveHint: true` by Home Assistant require approval; read-only tools (`homeassistant__GetLiveContext`, `llm__GetDateTime`, `todo__get_items`) are explicitly classified as queries |
+
 ## IoT VLAN
 
 The HAOS VM is attached to a dedicated IoT VLAN managed by the Unifi controller. This isolates IoT device traffic from the main network. The routing of service traffic across this VLAN boundary is still being defined.
