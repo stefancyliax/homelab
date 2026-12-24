@@ -13,7 +13,6 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import hashlib
-import html
 import json
 import logging
 import os
@@ -27,6 +26,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+_SHARED_LIB = Path(__file__).resolve().parent.parent / "lib"
+if _SHARED_LIB.is_dir() and str(_SHARED_LIB) not in sys.path:
+    sys.path.insert(0, str(_SHARED_LIB))
+
+from matrix_format import markdown_to_matrix_html  # noqa: E402
 
 LOG = logging.getLogger("homelab-log-review")
 
@@ -206,85 +211,6 @@ def build_prompt(start_utc: dt.datetime, end_utc: dt.datetime, local_date: str) 
         + ") — All clear` daily heartbeat summary.\n"
         "- Do NOT emit `file://` or `conversation://` links."
     )
-
-
-def _render_inline_md(text: str) -> str:
-    """Render minimal inline Markdown (`code`, **bold**) safely to HTML."""
-    parts = re.split(r"(`[^`\n]+`)", text)
-    out: list[str] = []
-    for part in parts:
-        if part.startswith("`") and part.endswith("`") and len(part) >= 2:
-            out.append(f"<code>{html.escape(part[1:-1])}</code>")
-        else:
-            escaped = html.escape(part)
-            escaped = re.sub(r"\*\*([^\n*]+?)\*\*", r"<strong>\1</strong>", escaped)
-            out.append(escaped)
-    return "".join(out)
-
-
-def markdown_to_matrix_html(text: str) -> str:
-    """Convert concise Markdown report text into Matrix-safe HTML."""
-    lines = text.splitlines()
-    blocks: list[str] = []
-    in_code = False
-    code_lines: list[str] = []
-    list_items: list[str] = []
-    para_lines: list[str] = []
-
-    def flush_para() -> None:
-        if para_lines:
-            blocks.append("<p>" + "<br>".join(_render_inline_md(x) for x in para_lines) + "</p>")
-            para_lines.clear()
-
-    def flush_list() -> None:
-        if list_items:
-            blocks.append("<ul>" + "".join(f"<li>{item}</li>" for item in list_items) + "</ul>")
-            list_items.clear()
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            flush_para()
-            flush_list()
-            if in_code:
-                blocks.append(f"<pre><code>{html.escape(chr(10).join(code_lines))}</code></pre>")
-                code_lines.clear()
-                in_code = False
-            else:
-                in_code = True
-            continue
-
-        if in_code:
-            code_lines.append(line)
-            continue
-
-        if not stripped:
-            flush_para()
-            flush_list()
-            continue
-
-        heading = re.match(r"^(#{1,4})\s+(.*)$", stripped)
-        if heading:
-            flush_para()
-            flush_list()
-            level = min(4, len(heading.group(1)) + 1)
-            blocks.append(f"<h{level}>{_render_inline_md(heading.group(2))}</h{level}>")
-            continue
-
-        bullet = re.match(r"^[-*]\s+(.*)$", stripped)
-        if bullet:
-            flush_para()
-            list_items.append(_render_inline_md(bullet.group(1)))
-            continue
-
-        flush_list()
-        para_lines.append(stripped)
-
-    if in_code and code_lines:
-        blocks.append(f"<pre><code>{html.escape(chr(10).join(code_lines))}</code></pre>")
-    flush_para()
-    flush_list()
-    return "\n".join(blocks) or f"<p>{html.escape(text)}</p>"
 
 
 def run_agy(config: Config, prompt: str) -> AgyResult:

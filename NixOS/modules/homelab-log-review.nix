@@ -1,7 +1,11 @@
 { config, lib, pkgs, ... }:
 
 let
-  python = pkgs.python3.withPackages (ps: [ ps.httpx ]);
+  matrixFormat = import ./lib/matrix-format.nix { inherit pkgs; };
+  python = pkgs.python3.withPackages (ps: [
+    ps.httpx
+    matrixFormat
+  ]);
 
   # Reuses the existing Matrix bot token (`@agy:matrix.home.stefancyliax.de`) provisioned
   # by `modules/agy-matrix-bridge.nix` via Agenix.

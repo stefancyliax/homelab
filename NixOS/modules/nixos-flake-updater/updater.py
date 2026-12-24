@@ -40,6 +40,15 @@ from typing import Any
 import httpx
 import yaml
 
+_SHARED_LIB = Path(__file__).resolve().parent.parent / "lib"
+if _SHARED_LIB.is_dir() and str(_SHARED_LIB) not in sys.path:
+    sys.path.insert(0, str(_SHARED_LIB))
+
+from matrix_format import (  # noqa: E402
+    markdown_to_matrix_html,
+    render_inline_markdown_to_matrix_html,
+)
+
 LOG = logging.getLogger("nixos-flake-updater")
 
 # Per-node Nix evaluation expression: evaluates one node cleanly in a single
@@ -882,13 +891,14 @@ def send_matrix_notification(
         f"{summary_de}\n"
         f"{pr_url}"
     )
-    formatted = (
+    header_html = (
         f"<p><b>{html.escape(icon)}: #{pr_num}</b> — {html.escape(pr_title)}<br>"
-        f"<b>Risk:</b> {html.escape(risk)}<br>"
-        f"<b>Checks:</b> {html.escape(check_str)}<br>"
-        f"{html.escape(summary_de)}<br>"
-        f'<a href="{html.escape(pr_url)}">{html.escape(pr_url)}</a></p>'
+        f"<b>Risk:</b> {render_inline_markdown_to_matrix_html(risk)}<br>"
+        f"<b>Checks:</b> {html.escape(check_str)}</p>"
     )
+    summary_html = markdown_to_matrix_html(summary_de)
+    link_html = f'<p><a href="{html.escape(pr_url, quote=True)}">{html.escape(pr_url)}</a></p>'
+    formatted = f"{header_html}\n{summary_html}\n{link_html}"
 
     r_enc = urllib.parse.quote(cfg.matrix_room_id, safe="")
     txn_id = uuid.uuid4().hex

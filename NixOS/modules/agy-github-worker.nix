@@ -1,9 +1,11 @@
 { config, lib, pkgs, ... }:
 
 let
+  matrixFormat = import ./lib/matrix-format.nix { inherit pkgs; };
   python = pkgs.python3.withPackages (ps: [
     ps.httpx
     ps.pyyaml
+    matrixFormat
   ]);
 
   # Reuses the existing Matrix bot token (`@agy:matrix.home.stefancyliax.de`) for posting
