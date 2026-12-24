@@ -131,6 +131,21 @@ let
         Reply in concise English formatted cleanly for Matrix (no Markdown `file://` or `conversation://` links).
       '';
     };
+
+    "!51CUG_Es8f64wx8nPA5646RpjqRucQm7mIcmjxO6bkI" = {
+      name = "Food Tracker";
+      project = "Knowledgebase";
+      workingDir = "/home/kay/knowledgebase";
+      model = "gemini-helium-medium";
+      skill = "food-logging";
+      prompt = lib.concatStringsSep " " [
+        "Use the `food-logging` skill to handle this incoming Matrix message: log what was eaten or drunk"
+        "and any symptoms, correct an earlier entry, or answer a question about the log."
+        "Only write to the food log through the skill's `food_log.py` script."
+        "Include the full `/home/kay/knowledgebase/70 Food Log/...` path of the updated file in your reply so the bridge turns it into a clickable Obsidian link."
+      ];
+      attachmentPrompt = "This is most likely a photo of food, a drink or an ingredients label: use it to identify the entry and its triggers. Do not copy it into the vault.";
+    };
   };
 
   routesFile = pkgs.writeText "agy-matrix-bridge-routes.json" (
