@@ -26,7 +26,7 @@ let
         export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
         exec /home/kay/.local/bin/agy \
           --project Knowledgebase \
-          --model gemini-4-hydrogen-medium \
+          --model gemini-helium-medium \
           --dangerously-skip-permissions \
           --print-timeout 15m \
           -p ${lib.escapeShellArg prompt}
