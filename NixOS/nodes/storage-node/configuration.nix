@@ -45,6 +45,7 @@ in
   systemd.tmpfiles.rules = [
     "d /mnt/data 0755 stefan users -"
     "d /mnt/backup 0755 stefan users -"
+    "d /mnt/scratch 0755 stefan users -"
   ];
 
   # HDDs passed through by-id from vault, btrfs so that a scrub reveals which file went
@@ -59,6 +60,12 @@ in
   fileSystems."/mnt/backup" = {
     device = "/dev/disk/by-label/backup";
     fsType = "btrfs";
+    options = [ "noatime" "nofail" ];
+  };
+  # 1 TB WD Green: scratch disk.
+  fileSystems."/mnt/scratch" = {
+    device = "/dev/disk/by-label/scratch";
+    fsType = "xfs";
     options = [ "noatime" "nofail" ];
   };
   services.btrfs.autoScrub = {

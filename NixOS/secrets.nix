@@ -7,7 +7,6 @@ let
   infra-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHjYs+UlG1KAEDQSawTdliumatYyEaCfWBEMr7ksGfMC root@nixos-base";
   services-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINRRVU8zF8sW1JZhed7j4BszcAuUpEalL+nr0ZWOntfA root@nixos-base";
   gpu-worker = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJQLhHjz+3k2fbirx8RX3vVpGzI0To7S1abDf9M22dyk root@nixos-base";
-  hermes-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINUVu4Tgapi7czpPHdL8jnWLXluxqfmJqkzBcs9rYvUE root@nixos-base"; 
   # Kept out of `systems`: the CI runner only needs the Comin PAT
   runner-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMkWzerz/OZieg2eiqYnRL4UO4aRxiD2XIXQrGfjWKwG root@nixos-base";
   
@@ -20,7 +19,7 @@ let
   # Kept out of `systems` like the runner: only needs the Comin PAT.
   nuc = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIbdbrcniZxx/XIZXm0NzZnd+ard2In1X7pZ4RnQkU7C";
 
-  systems = [ infra-node services-node gpu-worker hermes-node storage-node agent-tools-node work-tools-node frigate-node ]; 
+  systems = [ infra-node services-node gpu-worker storage-node agent-tools-node work-tools-node frigate-node ];
 in
 {
   # How this works: The hawser token can be decrypted by Stefan and (eventually) the nodes that run Hawser.

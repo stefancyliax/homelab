@@ -11,8 +11,7 @@ Workflow:
    unchanged or if an open PR on `chore/flake-update` is already identical and
    up to date with `origin/main`.
 4. Runs `./NixOS/check-nodes.sh`, snapshots post-update versions/warnings,
-   fetches GitHub commit comparisons for small flake inputs (`comin`, `agenix`),
-   and checks for newer `herdrdev/herdr` release tags (read-only FYI).
+   and fetches GitHub commit comparisons for small flake inputs (`comin`, `agenix`).
 5. Commits `NixOS/flake.lock` and force-pushes to `origin/chore/flake-update`.
 6. Invokes `agy -p` with `.agents/skills/homelab-flake-update/SKILL.md` to
    analyze homelab-specific breaking changes and assign a 1-10 Risk score.
@@ -104,7 +103,6 @@ in
   comin = optPkg (c.services.comin.enable or false) (c.services.comin.package or null);
   garage = optPkg (c.services.garage.enable or false) (c.services.garage.package or null);
   samba = optPkg (c.services.samba.enable or false) (c.services.samba.package or null);
-  syncthing = optPkg (c.services.syncthing.enable or false) (c.services.syncthing.package or null);
   githubRunner = ghRunnerPkg;
   nvidiaDriver = optPkg nvidiaEnabled (c.hardware.nvidia.package or null);
   llamaSwap = optPkg llamaSwapEnabled (llamaSwapCfg.package or null);
@@ -130,7 +128,6 @@ TRACKED_FIELDS = (
     "comin",
     "garage",
     "samba",
-    "syncthing",
     "githubRunner",
     "nvidiaDriver",
     "llamaSwap",
@@ -408,34 +405,6 @@ def fetch_github_compare(
     return info
 
 
-def check_herdr_release(gh_http: httpx.Client, flake_nix_path: Path) -> dict[str, Any] | None:
-    try:
-        text = flake_nix_path.read_text(encoding="utf-8")
-    except Exception:
-        return None
-    match = re.search(r'github:herdrdev/herdr/([^"\s;]+)', text)
-    if not match:
-        return None
-    pinned = match.group(1)
-    try:
-        resp = gh_http.get("/repos/herdrdev/herdr/releases/latest")
-        if resp.status_code != 200:
-            return None
-        data = resp.json()
-        latest = str(data.get("tag_name") or "").strip()
-        if not latest or latest == pinned:
-            return None
-        return {
-            "pinned": pinned,
-            "latest": latest,
-            "url": str(data.get("html_url") or f"https://github.com/herdrdev/herdr/releases/tag/{latest}"),
-            "published_at": str(data.get("published_at") or "")[:10],
-        }
-    except Exception as exc:
-        LOG.debug("Failed checking herdr latest release: %s", exc)
-        return None
-
-
 def compute_diff_report(
     old_lock: dict[str, dict[str, Any]],
     new_lock: dict[str, dict[str, Any]],
@@ -445,7 +414,6 @@ def compute_diff_report(
     check_output: str,
     failed_nodes: list[str],
     compare_info: dict[str, dict[str, Any]],
-    herdr_update: dict[str, Any] | None,
 ) -> dict[str, Any]:
     changed_inputs: list[dict[str, Any]] = []
     for name in sorted(set(old_lock) | set(new_lock)):
@@ -544,7 +512,6 @@ def compute_diff_report(
         "removed_warnings": removed_warnings,
         "failed_assertions": failed_assertions,
         "eval_errors": eval_errors,
-        "herdr_release_fyi": herdr_update,
     }
 
 
@@ -641,16 +608,6 @@ def render_evidence_markdown(report: dict[str, Any]) -> str:
         for node, warns in sorted(report["removed_warnings"].items()):
             for w in warns:
                 lines.append(f"- `{node}`: {w}")
-
-    if report.get("herdr_release_fyi"):
-        hf = report["herdr_release_fyi"]
-        lines.append("")
-        lines.append("## 6. Tag-Pinned Input FYI (`herdr`)")
-        lines.append(
-            f"- `herdr` is pinned to `{hf['pinned']}` in `NixOS/flake.nix`; "
-            f"latest upstream release is `{hf['latest']}` ({hf['published_at']}): {hf['url']} "
-            "(not auto-edited by `nix flake update`)."
-        )
 
     return "\n".join(lines).strip() + "\n"
 
@@ -1060,8 +1017,6 @@ def main() -> int:
                         include_commits=(name in SMALL_COMPARE_INPUTS),
                     )
 
-        herdr_update = check_herdr_release(gh_http, nixos_dir / "flake.nix")
-
         report = compute_diff_report(
             old_lock=old_lock,
             new_lock=new_lock,
@@ -1071,7 +1026,6 @@ def main() -> int:
             check_output=check_output,
             failed_nodes=failed_nodes,
             compare_info=compare_info,
-            herdr_update=herdr_update,
         )
         evidence_md = render_evidence_markdown(report)
         evidence_path = cfg.state_dir / "last-evidence.md"

@@ -103,13 +103,6 @@
 		reverse_proxy 10.1.23.224:8008
 	}
 
-
-	# Syncthing Hermes Node (Direct Proxy, uses Syncthing's built-in authentication)
-	@syncthing-hermes host syncthing-hermes-node.home.stefancyliax.de
-	handle @syncthing-hermes {
-		reverse_proxy 10.1.23.216:8384
-	}
-
 	# Hindsight Control Plane (Protected by Authelia)
 	@hindsight host hindsight.home.stefancyliax.de
 	handle @hindsight {
@@ -199,16 +192,6 @@
 			copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
 		}
 		reverse_proxy 10.1.23.12:3010
-	}
-
-	# NocoDB (Protected by Authelia)
-	@nocodb host nocodb.home.stefancyliax.de
-	handle @nocodb {
-		forward_auth authelia:9091 {
-			uri /api/verify?rd=https://auth.home.stefancyliax.de/
-			copy_headers Remote-User Remote-Groups Remote-Name Remote-Email
-		}
-		reverse_proxy 10.1.23.12:8080
 	}
 
 	# Paperless-GPT (Protected by Authelia)
