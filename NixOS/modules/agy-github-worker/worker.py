@@ -33,6 +33,12 @@ from typing import Any
 import httpx
 import yaml
 
+_SHARED_LIB = Path(__file__).resolve().parent.parent / "lib"
+if _SHARED_LIB.is_dir() and str(_SHARED_LIB) not in sys.path:
+    sys.path.insert(0, str(_SHARED_LIB))
+
+from matrix_format import render_inline_markdown_to_matrix_html  # noqa: E402
+
 LOG = logging.getLogger("agy-github-worker")
 
 MAX_PROCESSED_TRIGGERS = 2000
@@ -781,9 +787,9 @@ class GitHubWorker:
                 )
                 formatted = (
                     f"<p><b>❓ Rückfragen zu #{trigger.number}</b> ({html.escape(trigger.title)})<br>"
-                    f"<b>Entropy:</b> {html.escape(entropy or 'offen')}<br>"
-                    f"{html.escape(summary)}<br>"
-                    f'<a href="{html.escape(trigger.html_url)}">{html.escape(trigger.html_url)}</a></p>'
+                    f"<b>Entropy:</b> {render_inline_markdown_to_matrix_html(entropy or 'offen')}<br>"
+                    f"{render_inline_markdown_to_matrix_html(summary)}<br>"
+                    f'<a href="{html.escape(trigger.html_url, quote=True)}">{html.escape(trigger.html_url)}</a></p>'
                 )
                 await self.send_matrix_message(plain, formatted)
             else:
@@ -828,16 +834,16 @@ class GitHubWorker:
                 plain = "\n".join(plain_lines)
 
                 risk_html = (
-                    f"<br><b>Risk:</b> {html.escape(risk)}"
+                    f"<br><b>Risk:</b> {render_inline_markdown_to_matrix_html(risk)}"
                     if risk and risk.upper() != "N/A"
                     else ""
                 )
                 formatted = (
                     f"<p><b>{html.escape(icon)}: {html.escape(pr_label)}</b> — {html.escape(pr_title)}<br>"
-                    f"<b>Entropy:</b> {html.escape(entropy or '0/10')}"
+                    f"<b>Entropy:</b> {render_inline_markdown_to_matrix_html(entropy or '0/10')}"
                     f"{risk_html}<br>"
-                    f"{html.escape(summary)}<br>"
-                    f'<a href="{html.escape(target_url)}">{html.escape(target_url)}</a></p>'
+                    f"{render_inline_markdown_to_matrix_html(summary)}<br>"
+                    f'<a href="{html.escape(target_url, quote=True)}">{html.escape(target_url)}</a></p>'
                 )
                 await self.send_matrix_message(plain, formatted)
 

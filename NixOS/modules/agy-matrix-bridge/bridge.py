@@ -27,10 +27,20 @@ import sys
 import time
 import urllib.parse
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import httpx
+
+_SHARED_LIB = Path(__file__).resolve().parent.parent / "lib"
+if _SHARED_LIB.is_dir() and str(_SHARED_LIB) not in sys.path:
+    sys.path.insert(0, str(_SHARED_LIB))
+
+from matrix_format import (  # noqa: E402
+    ObsidianLinkConfig,
+    build_obsidian_url,
+    render_markdown_to_matrix,
+)
 
 LOG = logging.getLogger("agy-matrix-bridge")
 
@@ -84,7 +94,7 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
     defaults = raw.get("defaults") if isinstance(raw.get("defaults"), dict) else {}
     default_project = _opt_str(defaults.get("project")) if "project" in defaults else "Knowledgebase"
     default_working_dir = _opt_str(defaults.get("workingDir")) or "/home/kay/knowledgebase"
-    default_model = _opt_str(defaults.get("model")) or "gemini-4-hydrogen-medium"
+    default_model = _opt_str(defaults.get("model")) or "gemini-helium-medium"
     default_timeout = _opt_str(defaults.get("timeout")) or "5m"
 
     raw_rooms = raw.get("rooms")
@@ -124,13 +134,6 @@ def load_routes(routes_file: Path) -> dict[str, RoomRoute]:
             attachment_prompt=_opt_str(spec.get("attachmentPrompt")),
         )
     return routes
-
-
-@dataclasses.dataclass(frozen=True)
-class ObsidianLinkConfig:
-    opener_url: str
-    vault_name: str
-    vault_dir: Path
 
 
 @dataclasses.dataclass(frozen=True)
@@ -504,175 +507,10 @@ def build_prompt(
 
     lines.append("")
     lines.append(
-        "Keep your final reply concise and formatted cleanly for a Matrix chat message."
+        "Keep your final reply concise and formatted cleanly with simple Markdown for Matrix "
+        "(prefer short bullet lists over wide tables for mobile readability)."
     )
     return "\n".join(lines)
-
-
-KNOWN_VAULT_EXT_RE = re.compile(
-    r"^([^\n`<>\"']+?\.(?:md|canvas|base|jpe?g|png|webp|gif|svg|pdf|txt|csv|json|mp3|m4a|ogg|wav|mp4|mov|py))"
-    r"(?=$|[\s,;:)\]>\"'!?]|(?:\.(?:\s|$)))",
-    re.IGNORECASE,
-)
-
-
-def build_obsidian_url(rel_path: str, obsidian: ObsidianLinkConfig) -> str:
-    vault_q = urllib.parse.quote(obsidian.vault_name, safe="")
-    file_q = urllib.parse.quote(rel_path, safe="")
-    return f"{obsidian.opener_url}?vault={vault_q}&file={file_q}"
-
-
-def _validate_vault_relpath(raw_rel: str, *, unquote: bool = False) -> str | None:
-    rel = urllib.parse.unquote(raw_rel) if unquote else raw_rel
-    rel = rel.strip()
-    if not rel or rel.startswith("/") or rel.endswith("/") or "\n" in rel or "\r" in rel:
-        return None
-    parts = PurePosixPath(rel).parts
-    if not parts or any(part in ("..", "") for part in parts):
-        return None
-    return rel
-
-
-def _extract_bare_vault_relpath(segment: str, vault_dir: Path, *, unquote: bool = False) -> tuple[str, int] | None:
-    """Extract (rel_path, consumed_len) from text immediately following the vault prefix.
-
-    Checks existing files under `vault_dir` first so filenames with spaces, umlauts,
-    or parentheses match cleanly even when followed by prose on the same line.
-    Falls back to matching known Obsidian file extensions when `vault_dir` is absent.
-    """
-    if vault_dir.is_dir():
-        vault_root = vault_dir.resolve()
-        boundaries: list[int] = [len(segment)]
-        for idx, ch in enumerate(segment):
-            if ch in " \t,;)]}>\"'":
-                boundaries.append(idx)
-            elif ch in ".:" and (idx + 1 == len(segment) or segment[idx + 1] in " \t,;)]}>\"'"):
-                boundaries.append(idx)
-        for end in sorted(set(boundaries), reverse=True):
-            if end <= 0:
-                continue
-            raw_cand = segment[:end]
-            rel = _validate_vault_relpath(raw_cand, unquote=unquote)
-            if rel is None:
-                continue
-            try:
-                target = vault_dir / rel
-                if target.is_file() and target.resolve().is_relative_to(vault_root):
-                    return rel, end
-            except OSError:
-                continue
-
-    match = KNOWN_VAULT_EXT_RE.match(segment)
-    if match:
-        raw_cand = match.group(1)
-        rel = _validate_vault_relpath(raw_cand, unquote=unquote)
-        if rel is not None:
-            return rel, len(raw_cand)
-    return None
-
-
-def _render_line_with_obsidian_links(line: str, obsidian: ObsidianLinkConfig) -> tuple[str, str]:
-    vault_prefix = str(obsidian.vault_dir).rstrip("/") + "/"
-    if vault_prefix not in line:
-        return line, html.escape(line)
-
-    prefix_re = re.compile(
-        r"(?P<md>\[(?P<md_label>[^\]\n]+)\]\(<?(?P<md_file>file://)?"
-        + re.escape(vault_prefix)
-        + r"(?P<md_rel>[^)\n>]+)>?\))"
-        r"|(?P<bt>`(?P<bt_file>file://)?"
-        + re.escape(vault_prefix)
-        + r"(?P<bt_rel>[^`\n]+)`)"
-        r"|(?P<bare>(?P<bare_file>file://)?"
-        + re.escape(vault_prefix)
-        + r")"
-    )
-
-    plain_parts: list[str] = []
-    html_parts: list[str] = []
-    pos = 0
-    line_len = len(line)
-
-    while pos < line_len:
-        match = prefix_re.search(line, pos)
-        if not match:
-            tail = line[pos:]
-            plain_parts.append(tail)
-            html_parts.append(html.escape(tail))
-            break
-
-        if match.start() > pos:
-            chunk = line[pos : match.start()]
-            plain_parts.append(chunk)
-            html_parts.append(html.escape(chunk))
-
-        if match.group("md") is not None:
-            label = match.group("md_label").strip()
-            rel = _validate_vault_relpath(
-                match.group("md_rel"), unquote=bool(match.group("md_file"))
-            )
-            if rel is not None:
-                url = build_obsidian_url(rel, obsidian)
-                display = label or rel
-                plain_parts.append(f"{display} ({url})")
-                html_parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(display)}</a>')
-            else:
-                raw = match.group(0)
-                plain_parts.append(raw)
-                html_parts.append(html.escape(raw))
-            pos = match.end()
-            continue
-
-        if match.group("bt") is not None:
-            rel = _validate_vault_relpath(
-                match.group("bt_rel"), unquote=bool(match.group("bt_file"))
-            )
-            if rel is not None:
-                url = build_obsidian_url(rel, obsidian)
-                plain_parts.append(f"{rel} ({url})")
-                html_parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(rel)}</a>')
-            else:
-                raw = match.group(0)
-                plain_parts.append(raw)
-                html_parts.append(html.escape(raw))
-            pos = match.end()
-            continue
-
-        # Bare vault path: bound the candidate segment before the next vault prefix on this line
-        next_match = prefix_re.search(line, match.end())
-        segment_end = next_match.start() if next_match else line_len
-        segment = line[match.end() : segment_end]
-        extracted = _extract_bare_vault_relpath(
-            segment, obsidian.vault_dir, unquote=bool(match.group("bare_file"))
-        )
-        if extracted is not None:
-            rel, consumed = extracted
-            url = build_obsidian_url(rel, obsidian)
-            plain_parts.append(f"{rel} ({url})")
-            html_parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(rel)}</a>')
-            pos = match.end() + consumed
-        else:
-            raw = match.group(0)
-            plain_parts.append(raw)
-            html_parts.append(html.escape(raw))
-            pos = match.end()
-
-    return "".join(plain_parts), "".join(html_parts)
-
-
-def render_text_with_obsidian_links(
-    text: str, obsidian: ObsidianLinkConfig | None
-) -> tuple[str, str]:
-    """Return (plain_text, html_text_with_br) converting vault file paths to Obsidian links."""
-    if obsidian is None:
-        return text, html.escape(text).replace("\n", "<br>")
-    plain_lines: list[str] = []
-    html_lines: list[str] = []
-    for line in text.split("\n"):
-        plain_line, html_line = _render_line_with_obsidian_links(line, obsidian)
-        plain_lines.append(plain_line)
-        html_lines.append(html_line)
-    return "\n".join(plain_lines), "<br>".join(html_lines)
 
 
 def format_matrix_reply(
@@ -682,17 +520,15 @@ def format_matrix_reply(
 ) -> tuple[str, str]:
     """Return (plain_body, html_body) for a Matrix reply."""
     summary = agy_response.strip() or "No response."
-    plain_summary, html_summary = render_text_with_obsidian_links(summary, obsidian)
+    plain_summary, html_summary = render_markdown_to_matrix(summary, obsidian=obsidian)
     if transcript is not None:
         plain = f'🎤 "{transcript}"\n\n{plain_summary}'
         formatted = (
-            f"<blockquote>🎤 {html.escape(transcript)}</blockquote>"
-            f"<p>{html_summary}</p>"
+            f"<blockquote>🎤 {html.escape(transcript)}</blockquote>\n"
+            f"{html_summary}"
         )
         return plain, formatted
-    plain = plain_summary
-    formatted = f"<p>{html_summary}</p>"
-    return plain, formatted
+    return plain_summary, html_summary
 
 
 @dataclasses.dataclass

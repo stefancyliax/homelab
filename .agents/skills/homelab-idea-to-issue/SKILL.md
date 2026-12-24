@@ -18,7 +18,7 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
    - Check existing open GitHub issues (`gh issue list -R stefancyliax/homelab --state open --limit 50 --json number,title,url,labels`) to avoid duplicates and link related tickets.
 3. **Always write GitHub issues in English:**
    - All GitHub issue titles, bodies, comments, and `Entropy` rationales MUST be written in clear English (matching `docs/` and `README.md`), even when the incoming Matrix message is in German.
-   - Keep your Matrix chat reply in concise German plain text.
+   - Keep your Matrix chat reply in concise German formatted cleanly with simple Markdown (prefer short bullet lists over wide tables for mobile readability).
 4. **Always maintain the `Entropy` metric (0–10):**
    - `Entropy` measures how many open questions / ambiguities remain before implementation can start without further questions:
      - `0`: Everything clarified — implementation can proceed without further questions.
@@ -64,7 +64,7 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
 
 ## Matrix Reply Format
 
-Reply in concise, clean German plain text suitable for Element/Matrix (no `file://` or `conversation://` links):
+Reply in concise German formatted cleanly with simple Markdown suitable for Element/Matrix (prefer short bullet lists over wide tables for mobile readability; no `file://` or `conversation://` links):
 - Clickable GitHub Issue URL (`https://github.com/stefancyliax/homelab/issues/<nr>`)
 - Issue title
 - `Entropy: <N>/10` (+ short rationale)
