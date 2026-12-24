@@ -193,7 +193,9 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [x] Antigravity connected to Hindsight and, via Executor (`agent-browser`), to the shared Agent Browser on `agent-tools-node`.
     - [ ] Connect Hermes to Hindsight and the shared Agent Browser.
     - [ ] Connect the herdr desktop app to the node as `kay`.
-    - [ ] Move Hermes state (sessions, skills, memory) over from `hermes-node`.
+    - [ ] Food logging: moves from Hermes (Telegram, NocoDB) on `hermes-node` to Antigravity on Matrix, with monthly Markdown tables in the vault (`70 Food Log/YYYY-MM.md`) instead of a database. The only thing taken over from `hermes-node`; old entries are not migrated.
+        - [x] `food-logging` skill and `food_log.py` in the vault (`_Meta/Skills/food-logging/`), `Food Tracker` room routed in `modules/agy-matrix-bridge.nix`.
+        - [ ] Test logging by text and voice, a correction in the thread, and a review.
     - [ ] Clean up after the move to `kay`: the old `hermes` user and `/var/lib/hermes`, and `stefan`'s `~/.aws`.
 - [x] **Matrix homeserver:** Private Synapse (`server_name` `matrix.home.stefancyliax.de`) in the `agent-tools-stack` for chatting with Hermes and Antigravity (`agy`) in threads, push through ntfy (UnifiedPush). See [architecture.md](docs/architecture.md#matrix-homeserver).
     - [x] In the repo: `synapse` + `synapse-db` in the stack with `homeserver.yaml` as an inline Compose config, Caddy route, ntfy `base-url` on HTTPS, Homepage tile.
