@@ -15,8 +15,10 @@ from `stefancyliax`:
   questions are posted in a PR comment, never Matrix).
 
 Posts Matrix notifications to the Homelab room via `@agy` only when a PR is
-opened/updated or on worker errors, and cleans up worktrees once PRs or issues
-are closed.
+opened/updated or on worker errors, tracks workflow progress with native GitHub
+issue states (`Draft` -> `Backlog` -> `Todo` -> `In progress` -> `In review` ->
+`Done` automatically on merge) instead of `agy:*` labels, and cleans up
+worktrees once PRs or issues are closed.
 """
 
 from __future__ import annotations
@@ -52,9 +54,11 @@ LOG = logging.getLogger("agy-github-worker")
 MAX_PROCESSED_TRIGGERS = 2000
 MAX_TRACKED_ITEMS = 500
 HOUSEKEEPING_INTERVAL_SECONDS = 3600
-IN_PROGRESS_LABEL = "agy:in-progress"
-PR_OPEN_LABEL = "agy:pr-open"
-NEEDS_INFO_LABEL = "agy:needs-info"
+STATUS_DRAFT = "Draft"
+STATUS_BACKLOG = "Backlog"
+STATUS_TODO = "Todo"
+STATUS_IN_PROGRESS = "In progress"
+STATUS_IN_REVIEW = "In review"
 
 
 def parse_duration_seconds(value: str, default: float = 1200.0) -> float:
@@ -287,6 +291,19 @@ def is_entropy_zero(entropy: str | None) -> bool:
     return bool(re.match(r"^\s*0(?:\s*/\s*10)?(?:\b|$)", entropy))
 
 
+def get_issue_status_name(issue_obj: dict[str, Any] | None) -> str | None:
+    if not isinstance(issue_obj, dict):
+        return None
+    status = issue_obj.get("status")
+    if isinstance(status, dict):
+        name = status.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    elif isinstance(status, str) and status.strip():
+        return status.strip()
+    return None
+
+
 @dataclasses.dataclass
 class Trigger:
     trigger_id: str
@@ -296,6 +313,7 @@ class Trigger:
     title: str
     html_url: str
     is_assigned: bool = False
+    current_status: str | None = None
     comment_id: int | None = None
     comment_body: str | None = None
     comment_url: str | None = None
@@ -386,6 +404,7 @@ class GitHubWorker:
         self.state = StateStore(config.state_dir / "state.json")
         self.queue: asyncio.Queue[Trigger] = asyncio.Queue()
         self.enqueued_ids: set[str] = set()
+        self.processing_issues: set[int] = set()
         self.etags: dict[str, str] = {}
         self.git_lock = asyncio.Lock()
         self.stop_event = asyncio.Event()
@@ -457,26 +476,22 @@ class GitHubWorker:
         except Exception as exc:
             LOG.debug("Reaction %s failed: %s", content, exc)
 
-    async def add_labels(self, number: int, labels: list[str]) -> None:
-        if not labels:
-            return
+    async def set_issue_status(self, number: int, status: str) -> None:
+        """Update a GitHub issue's native planning status (Draft, Backlog, Todo, In progress, In review)."""
         try:
-            resp = await self.gh_http.post(
-                self._repo_path(f"/issues/{number}/labels"), json={"labels": labels}
+            resp = await self.gh_http.patch(
+                self._repo_path(f"/issues/{number}"), json={"status": status}
             )
             if resp.status_code >= 400:
-                LOG.debug("add_labels(%s, %s) returned %s", number, labels, resp.status_code)
+                LOG.warning(
+                    "set_issue_status(%s, %r) returned %s: %s",
+                    number,
+                    status,
+                    resp.status_code,
+                    resp.text[:200],
+                )
         except Exception as exc:
-            LOG.debug("add_labels failed: %s", exc)
-
-    async def remove_label(self, number: int, label: str) -> None:
-        enc = urllib.parse.quote(label, safe="")
-        try:
-            resp = await self.gh_http.delete(self._repo_path(f"/issues/{number}/labels/{enc}"))
-            if resp.status_code not in (200, 204, 404):
-                LOG.debug("remove_label(%s, %s) returned %s", number, label, resp.status_code)
-        except Exception as exc:
-            LOG.debug("remove_label failed: %s", exc)
+            LOG.warning("set_issue_status(%s, %r) failed: %s", number, status, exc)
 
     async def post_issue_comment(self, number: int, body: str) -> None:
         try:
@@ -867,7 +882,9 @@ class GitHubWorker:
         LOG.info("Processing %s on #%d (%s)", trigger.kind, trigger.number, trigger.trigger_id)
         await self.add_reaction(trigger, "eyes")
         if not trigger.is_pr:
-            await self.add_labels(trigger.number, [IN_PROGRESS_LABEL])
+            self.processing_issues.add(trigger.number)
+            if not is_mention_only:
+                await self.set_issue_status(trigger.number, STATUS_IN_PROGRESS)
 
         try:
             if is_mention_only:
@@ -894,15 +911,20 @@ class GitHubWorker:
                             str(iss_data.get("body") or ""), "Entropy"
                         )
 
-                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
                 if is_entropy_zero(entropy):
-                    await self.remove_label(trigger.number, NEEDS_INFO_LABEL)
+                    next_status = STATUS_TODO
+                elif entropy:
+                    next_status = STATUS_DRAFT
+                else:
+                    next_status = STATUS_BACKLOG
+                await self.set_issue_status(trigger.number, next_status)
                 await self.add_reaction(trigger, "+1")
                 item["updated_at"] = time.time()
                 LOG.info(
-                    "Completed mention-only issue update on #%d (Entropy: %s, no Matrix notification)",
+                    "Completed mention-only issue update on #%d (Entropy: %s, status=%s, no Matrix notification)",
                     trigger.number,
                     entropy or "unknown",
+                    next_status,
                 )
                 return
 
@@ -960,36 +982,37 @@ class GitHubWorker:
 
             if status == "NEEDS_CLARIFICATION":
                 if not trigger.is_pr:
-                    await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
-                    await self.add_labels(trigger.number, [NEEDS_INFO_LABEL])
+                    await self.set_issue_status(trigger.number, STATUS_DRAFT)
                 LOG.info(
-                    "Clarification needed on #%d (Entropy: %s); questions posted on GitHub, no Matrix notification",
+                    "Clarification needed on #%d (Entropy: %s); status=Draft, questions posted on GitHub, no Matrix notification",
                     trigger.number,
                     entropy or "unknown",
                 )
             elif status == "ISSUE_UPDATED" and not trigger.is_pr:
-                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
-                if is_entropy_zero(entropy):
-                    await self.remove_label(trigger.number, NEEDS_INFO_LABEL)
+                if item.get("pr_number") and is_entropy_zero(entropy):
+                    next_status = STATUS_IN_REVIEW
+                elif is_entropy_zero(entropy):
+                    next_status = STATUS_TODO
+                else:
+                    next_status = STATUS_DRAFT
+                await self.set_issue_status(trigger.number, next_status)
                 await self.add_reaction(trigger, "+1")
                 LOG.info(
-                    "Issue #%d updated without PR changes (Entropy: %s, no Matrix notification)",
+                    "Issue #%d updated without PR changes (Entropy: %s, status=%s, no Matrix notification)",
                     trigger.number,
                     entropy or "unknown",
+                    next_status,
                 )
             elif not pr_url and not trigger.is_pr:
-                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
-                await self.add_labels(trigger.number, [NEEDS_INFO_LABEL])
+                await self.set_issue_status(trigger.number, STATUS_DRAFT)
                 LOG.info(
-                    "No PR opened for #%d (Entropy: %s); leaving clarification in GitHub comments",
+                    "No PR opened for #%d (Entropy: %s); status=Draft, leaving clarification in GitHub comments",
                     trigger.number,
                     entropy or "unknown",
                 )
             else:
                 if not trigger.is_pr:
-                    await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
-                    await self.remove_label(trigger.number, NEEDS_INFO_LABEL)
-                    await self.add_labels(trigger.number, [PR_OPEN_LABEL])
+                    await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
                 await self.add_reaction(trigger, "rocket")
 
                 icon = "🔄 PR aktualisiert" if (trigger.is_pr or status == "PR_UPDATED") else "🚀 PR bereit zum Review"
@@ -1044,8 +1067,13 @@ class GitHubWorker:
 
         except Exception as exc:
             LOG.exception("Failed processing %s on #%d", trigger.kind, trigger.number)
-            if not trigger.is_pr:
-                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
+            if not trigger.is_pr and not is_mention_only:
+                fallback_status = (
+                    trigger.current_status
+                    if trigger.current_status and trigger.current_status != STATUS_IN_PROGRESS
+                    else STATUS_TODO
+                )
+                await self.set_issue_status(trigger.number, fallback_status)
             await self.add_reaction(trigger, "confused")
             await self.post_issue_comment(
                 trigger.number,
@@ -1064,6 +1092,8 @@ class GitHubWorker:
             await self.send_matrix_message(plain, formatted)
 
         finally:
+            if not trigger.is_pr:
+                self.processing_issues.discard(trigger.number)
             self.state.mark_processed(trigger.trigger_id)
             self.state.save()
             self.enqueued_ids.discard(trigger.trigger_id)
@@ -1163,8 +1193,8 @@ class GitHubWorker:
                 author = str((iss.get("user") or {}).get("login") or "").lower()
                 if author not in self.config.allowed_authors:
                     continue
-                labels = {str(lbl.get("name") or "") for lbl in (iss.get("labels") or [])}
-                if IN_PROGRESS_LABEL in labels:
+                num = int(iss["number"])
+                if num in self.processing_issues:
                     continue
                 assignees = {
                     str(a.get("login") or "").lower() for a in (iss.get("assignees") or [])
@@ -1172,7 +1202,6 @@ class GitHubWorker:
                 if self.config.bot_user.lower() not in assignees:
                     continue
 
-                num = int(iss["number"])
                 events = await self.gh_get(
                     self._repo_path(f"/issues/{num}/events"),
                     params={"per_page": 100},
@@ -1205,6 +1234,7 @@ class GitHubWorker:
                             title=str(iss.get("title") or ""),
                             html_url=str(iss.get("html_url") or ""),
                             is_assigned=True,
+                            current_status=get_issue_status_name(iss),
                         )
                     )
                     if enqueued:
@@ -1287,6 +1317,7 @@ class GitHubWorker:
                     str(a.get("login") or "").lower() for a in (parent.get("assignees") or [])
                 }
                 is_assigned = self.config.bot_user.lower() in parent_assignees
+                parent_status = get_issue_status_name(parent)
                 if is_assigned:
                     await self.enqueue(
                         Trigger(
@@ -1297,6 +1328,7 @@ class GitHubWorker:
                             title=str(parent.get("title") or ""),
                             html_url=str(parent.get("html_url") or ""),
                             is_assigned=True,
+                            current_status=parent_status,
                             comment_id=int(cid),
                             comment_body=body,
                             comment_url=str(c.get("html_url") or ""),
@@ -1312,6 +1344,7 @@ class GitHubWorker:
                             title=str(parent.get("title") or ""),
                             html_url=str(parent.get("html_url") or ""),
                             is_assigned=False,
+                            current_status=parent_status,
                             comment_id=int(cid),
                             comment_body=body,
                             comment_url=str(c.get("html_url") or ""),

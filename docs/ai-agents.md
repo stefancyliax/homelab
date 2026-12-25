@@ -89,6 +89,7 @@ To add a room:
 
 - If there are open questions, the worker asks them in a GitHub comment, not in Matrix.
 - Each pull request has a `Risk` score from 0 to 10.
+- The GitHub issue state shows the progress: `Draft` (open questions), `Todo` (ready to assign), `In progress`, `In review` and `Done`. The state `Backlog` is the fallback for issues that are not assigned.
 - The worker makes its changes in a separate Git worktree. It deletes the worktree after the issue or the pull request is closed.
 - The Matrix room `Homelab` gets a message only for a new or changed pull request or for an error.
 
@@ -164,18 +165,6 @@ The source of the last three apps is in `agent-tools-stack/executor-apps/`.
 The volume `executor_data` contains the database and the apps. Dockhand supplies the two keys as `BETTER_AUTH_SECRET` and `EXECUTOR_ENCRYPTION_KEY`.
 
 **CAUTION:** Keep a copy of `EXECUTOR_ENCRYPTION_KEY` in the password manager. Without this key, you must connect each account again.
-
-### Complete the SSO Setup
-
-If the variables are not set, Executor uses the key files in the volume and SSO is off.
-
-1. Set `BETTER_AUTH_SECRET` and `EXECUTOR_ENCRYPTION_KEY` in Dockhand. Use the original values from `auth-secret.key` and `encryption.key` in the volume.
-2. Set `EXECUTOR_CLIENT_SECRET` in Dockhand. This variable enables SSO.
-3. Deploy the stack.
-4. Log in with the password of the owner account.
-5. Connect the account to SSO on its Security page. The email address must be the same as in Authelia.
-6. Make sure that the SSO login operates.
-7. Delete the two key files from the volume.
 
 ## Agent Browser
 

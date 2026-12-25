@@ -116,7 +116,7 @@ Use this skill when `agy-github-worker` processes a GitHub issue or Pull Request
 
 ## Required Final Response Footer
 
-End your final stdout reply with these exact lines (so `agy-github-worker` can update labels/reactions and format Matrix notifications for opened/updated PRs):
+End your final stdout reply with these exact lines (so `agy-github-worker` can update the native GitHub issue state — `Draft` for open questions, `Backlog` for unassigned fallback, `Todo` for `Entropy 0/10` unassigned, `In progress` while working, `In review` once a PR opens — add reactions, and format Matrix notifications for opened/updated PRs):
 
 ```text
 STATUS: ISSUE_UPDATED | PR_OPENED | PR_UPDATED | NEEDS_CLARIFICATION

@@ -98,6 +98,15 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(worker.is_entropy_zero(None))
         self.assertFalse(worker.is_entropy_zero(""))
 
+    def test_get_issue_status_name(self) -> None:
+        self.assertEqual(
+            worker.get_issue_status_name({"status": {"id": 2, "name": "Backlog"}}),
+            "Backlog",
+        )
+        self.assertEqual(worker.get_issue_status_name({"status": "Todo"}), "Todo")
+        self.assertIsNone(worker.get_issue_status_name({"status": None}))
+        self.assertIsNone(worker.get_issue_status_name(None))
+
     def test_build_agy_command_readonly_uses_bwrap(self) -> None:
         with TemporaryDirectory() as tmp:
             cfg = _make_config(Path(tmp))
@@ -317,14 +326,13 @@ class ProcessTriggerTests(unittest.TestCase):
     def _setup_worker(self, tmp: str) -> worker.GitHubWorker:
         gw = worker.GitHubWorker(_make_config(Path(tmp)))
         gw.add_reaction = AsyncMock()  # type: ignore[method-assign]
-        gw.add_labels = AsyncMock()  # type: ignore[method-assign]
-        gw.remove_label = AsyncMock()  # type: ignore[method-assign]
+        gw.set_issue_status = AsyncMock()  # type: ignore[method-assign]
         gw.post_issue_comment = AsyncMock()  # type: ignore[method-assign]
         gw.send_matrix_message = AsyncMock()  # type: ignore[method-assign]
         gw.refresh_repo_readonly_safe = AsyncMock()  # type: ignore[method-assign]
         return gw
 
-    def test_mention_only_update_is_readonly_no_worktree_no_matrix(self) -> None:
+    def test_mention_only_update_sets_todo_when_entropy_zero_and_draft_when_open(self) -> None:
         with TemporaryDirectory() as tmp:
             gw = self._setup_worker(tmp)
             gw.ensure_worktree = AsyncMock()  # type: ignore[method-assign]
@@ -352,6 +360,7 @@ class ProcessTriggerTests(unittest.TestCase):
                 title="Idea",
                 html_url="https://github.com/stefancyliax/homelab/issues/20",
                 is_assigned=False,
+                current_status="Backlog",
                 comment_id=601,
                 comment_body="@bot-stefancyliax use vault",
             )
@@ -363,12 +372,43 @@ class ProcessTriggerTests(unittest.TestCase):
             self.assertEqual(kwargs["read_only_dirs"], (gw.config.repo_dir,))
             gw.send_matrix_message.assert_not_awaited()
             gw.add_reaction.assert_any_await(trig, "+1")
-            gw.remove_label.assert_any_await(20, worker.IN_PROGRESS_LABEL)
-            gw.remove_label.assert_any_await(20, worker.NEEDS_INFO_LABEL)
+            gw.set_issue_status.assert_awaited_once_with(20, worker.STATUS_TODO)
             self.assertEqual(gw.state.items["issue:20"]["refine_conversation_id"], "conv-refine-1")
             self.assertNotIn("conversation_id", gw.state.items["issue:20"])
 
-    def test_assigned_issue_clarification_posts_no_matrix_notification(self) -> None:
+            # Mention-only update with Entropy > 0 sets Draft
+            gw.set_issue_status.reset_mock()
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.AgyResult(
+                    response=(
+                        "Updated issue #20.\n"
+                        "STATUS: ISSUE_UPDATED\n"
+                        "PR_URL: NONE\n"
+                        "ENTROPY: 3/10 — Backup policy still open\n"
+                        "RISK: N/A\n"
+                        "SUMMARY: Issue #20 aktualisiert."
+                    ),
+                    conversation_id="conv-refine-1",
+                    status="SUCCESS",
+                    raw_stdout="",
+                )
+            )
+            trig2 = worker.Trigger(
+                trigger_id="issue_comment:602",
+                kind="issue_mention_update",
+                number=20,
+                is_pr=False,
+                title="Idea",
+                html_url="https://github.com/stefancyliax/homelab/issues/20",
+                is_assigned=False,
+                current_status="Todo",
+                comment_id=602,
+                comment_body="@bot-stefancyliax also consider backups",
+            )
+            asyncio.run(gw.process_trigger(trig2))
+            gw.set_issue_status.assert_awaited_once_with(20, worker.STATUS_DRAFT)
+
+    def test_assigned_issue_clarification_moves_in_progress_to_draft_without_matrix(self) -> None:
         with TemporaryDirectory() as tmp:
             gw = self._setup_worker(tmp)
             wt = Path(tmp) / "wt"
@@ -400,15 +440,19 @@ class ProcessTriggerTests(unittest.TestCase):
                 title="Deploy service X",
                 html_url="https://github.com/stefancyliax/homelab/issues/12",
                 is_assigned=True,
+                current_status="Todo",
             )
             asyncio.run(gw.process_trigger(trig))
 
             gw.send_matrix_message.assert_not_awaited()
-            gw.remove_label.assert_any_await(12, worker.IN_PROGRESS_LABEL)
-            gw.add_labels.assert_any_await(12, [worker.NEEDS_INFO_LABEL])
+            self.assertEqual(
+                [c.args for c in gw.set_issue_status.await_args_list],
+                [(12, worker.STATUS_IN_PROGRESS), (12, worker.STATUS_DRAFT)],
+            )
+            self.assertNotIn(12, gw.processing_issues)
             self.assertEqual(gw.state.items["issue:12"]["conversation_id"], "conv-work-1")
 
-    def test_assigned_issue_entropy_zero_opens_pr_and_notifies_matrix(self) -> None:
+    def test_assigned_issue_entropy_zero_moves_in_progress_to_in_review_and_notifies_matrix(self) -> None:
         with TemporaryDirectory() as tmp:
             gw = self._setup_worker(tmp)
             wt = Path(tmp) / "wt"
@@ -446,16 +490,43 @@ class ProcessTriggerTests(unittest.TestCase):
                 title="Deploy service X",
                 html_url="https://github.com/stefancyliax/homelab/issues/12",
                 is_assigned=True,
+                current_status="Draft",
                 comment_id=502,
                 comment_body="Put it on vault please.",
             )
             asyncio.run(gw.process_trigger(trig))
 
-            gw.remove_label.assert_any_await(12, worker.IN_PROGRESS_LABEL)
-            gw.remove_label.assert_any_await(12, worker.NEEDS_INFO_LABEL)
-            gw.add_labels.assert_any_await(12, [worker.PR_OPEN_LABEL])
+            self.assertEqual(
+                [c.args for c in gw.set_issue_status.await_args_list],
+                [(12, worker.STATUS_IN_PROGRESS), (12, worker.STATUS_IN_REVIEW)],
+            )
             gw.add_reaction.assert_any_await(trig, "rocket")
             gw.post_issue_comment.assert_awaited_once()
+            gw.send_matrix_message.assert_awaited_once()
+
+    def test_assigned_issue_failure_restores_previous_status_and_alerts_matrix(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp)
+            gw.ensure_worktree = AsyncMock(side_effect=RuntimeError("git fetch failed"))  # type: ignore[method-assign]
+
+            trig = worker.Trigger(
+                trigger_id="event:9002",
+                kind="issue_assigned",
+                number=14,
+                is_pr=False,
+                title="Broken run",
+                html_url="https://github.com/stefancyliax/homelab/issues/14",
+                is_assigned=True,
+                current_status="Todo",
+            )
+            asyncio.run(gw.process_trigger(trig))
+
+            self.assertEqual(
+                [c.args for c in gw.set_issue_status.await_args_list],
+                [(14, worker.STATUS_IN_PROGRESS), (14, "Todo")],
+            )
+            self.assertNotIn(14, gw.processing_issues)
+            gw.add_reaction.assert_any_await(trig, "confused")
             gw.send_matrix_message.assert_awaited_once()
 
     def test_pr_clarification_does_not_notify_matrix_while_pr_update_does(self) -> None:

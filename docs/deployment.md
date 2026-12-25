@@ -278,6 +278,5 @@ Jellyfin uses the plugin [`9p4/jellyfin-plugin-sso`](https://github.com/9p4/jell
 - The client uses `client_secret_post` and PKCE. The callback path is `/api/auth/callback/sso`.
 - The Authelia policy `admins_only` permits only the group `admins`. Without it, each Authelia user gets an Executor account.
 - Agents use bearer tokens, not SSO.
+- An existing account must connect to SSO one time on its Security page. The email address must be the same as in Authelia.
 - You cannot set the password login to off.
-
-To complete the setup, see [ai-agents.md](ai-agents.md#complete-the-sso-setup).
