@@ -16,9 +16,10 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
    - Read the relevant documentation in `docs/` (`architecture.md`, `services.md`, `deployment.md`, `monitoring.md`, `proxmox-setup.md`, `backup.md`, `gpu-worker.md`, `home-assistant.md`) and `README.md` (especially open To-Dos and decisions).
    - Inspect relevant files in `NixOS/` and `*-stack/` when the idea touches concrete nodes, services, Caddy routes, Authelia SSO, monitoring, or Agenix secrets.
    - Check existing open GitHub issues (`gh issue list -R stefancyliax/homelab --state open --limit 50 --json number,title,url,labels`) to avoid duplicates and link related tickets.
-3. **Always write GitHub issues in English:**
-   - All GitHub issue titles, bodies, comments, and `Entropy` rationales MUST be written in clear English (matching `docs/` and `README.md`), even when the incoming Matrix message is in German.
-   - Keep your Matrix chat reply in concise German formatted cleanly with simple Markdown (prefer short bullet lists over wide tables for mobile readability).
+3. **Write GitHub issues in pragmatic ASD-STE100 English and Matrix replies in plain German:**
+   - Write all GitHub issue titles, bodies, comments, and `Entropy` rationales in English, even when the Matrix message is in German.
+   - Follow the pragmatic ASD-STE100 rules: active voice, 20 words or fewer for steps, 25 words or fewer for descriptions, one instruction per sentence, noun clusters of 3 nouns or fewer, and consistent homelab glossary terms.
+   - Keep Matrix replies in concise German. Apply the language-neutral rules: short active sentences, one idea per sentence, and consistent homelab terms. Format replies cleanly with simple Markdown (prefer short bullet lists over wide tables for mobile readability).
 4. **Always maintain the `Entropy` metric (0–10):**
    - `Entropy` measures how many open questions / ambiguities remain before implementation can start without further questions:
      - `0`: Everything clarified — implementation can proceed without further questions.

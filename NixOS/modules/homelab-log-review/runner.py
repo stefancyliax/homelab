@@ -205,7 +205,7 @@ def build_prompt(start_utc: dt.datetime, end_utc: dt.datetime, local_date: str) 
         "- Focus the report on genuinely NEW, SPIKING, or otherwise weird findings (include `[sig:<id>]` on findings so the user can mute them in a thread reply).\n"
         "- Stay strictly read-only on `/home/kay/workspace/homelab` (never edit, create, or delete files in the git repo).\n"
         "- Consult `.agents/skills/homelab-log-review/known-noise.md` to filter known benign patterns.\n"
-        "- Write your final response as a concise, Matrix-ready English report following the skill's format.\n"
+        "- Write your final response as a concise, Matrix-ready English report following the skill's format and pragmatic ASD-STE100 writing rules.\n"
         "- Even if no weird logs are found, return a brief `✅ Homelab Log Review ("
         + local_date
         + ") — All clear` daily heartbeat summary.\n"

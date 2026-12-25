@@ -22,9 +22,11 @@ Use this skill when `agy-github-worker` runs inside an isolated Git worktree to 
    - If an implementation requires creating/re-keying Agenix secrets (`agenix -e` / `agenix -r`) or manual host/Proxmox/Dockhand steps:
      - Prepare all declarative config cleanly using `builtins.pathExists` + `ConditionPathExists` guards so flake evaluation and Comin never break before the secret exists.
      - Document every required manual step clearly under `## Manual Steps` in the PR body.
-4. **Language convention:**
-   - Write all GitHub PR titles/bodies, issue/PR comments, clarifying questions, commit messages, and `Entropy`/`Risk` rationales in **English** (matching `docs/` and `README.md`), even if a trigger comment is in German.
-   - Keep the `SUMMARY:` line in the final footer in concise **German** (for the Matrix notification).
+4. **Language and writing style convention:**
+   - Write all GitHub PR titles, PR bodies, comments, clarifying questions, commit messages, and `Entropy`/`Risk` rationales in **English**, even if a trigger comment is in German.
+   - Follow the pragmatic ASD-STE100 rules for English outputs and new documentation: active voice, 20 words or fewer for steps, 25 words or fewer for descriptions, one instruction per sentence, noun clusters of 3 nouns or fewer, and consistent homelab terms.
+   - Do not bulk-rewrite existing documentation. Convert an existing section only when the implementation edits it.
+   - Keep the `SUMMARY:` line in the final footer in concise **German** for the Matrix notification. Apply the language-neutral rules: short active sentences, one idea per sentence, and consistent homelab terms.
 
 ## Workflow
 
