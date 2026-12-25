@@ -265,6 +265,7 @@ in
     description = "Knowledgebase: triage daily notes and sanitize inbox";
     guardInbox = true;
     prompt = lib.concatStringsSep " " [
+      "This is an exempt kb-* vault job (do not apply the global ASD-STE100 writing rule)."
       "Triage daily notes using the daily-notes-triage skill."
       "For every newly created note in 00 Inbox/, create only a minimal unenriched stub with enriched: false"
       "(NEVER set enriched: true, and do not copy enriched: true from existing inbox notes)."
@@ -280,6 +281,7 @@ in
     name = "enrich-my-inbox";
     description = "Knowledgebase: enrich new inbox items";
     prompt = lib.concatStringsSep " " [
+      "This is an exempt kb-* vault job (do not apply the global ASD-STE100 writing rule)."
       "Enrich unenriched items in 00 Inbox/ (processed: false and enriched not true) using the inbox-enricher skill."
       "For physical products, also apply the product-enricher skill to download 1-3 product photos locally"
       "via python3 _Meta/Scripts/download_image.py and embed them (plus set the cover property per vault conventions)."
@@ -292,7 +294,7 @@ in
   systemd.services.kb-vault-health-check = mkKbService {
     name = "vault-health-check";
     description = "Knowledgebase: weekly vault health check";
-    prompt = "Run vault health check";
+    prompt = "This is an exempt kb-* vault job (do not apply the global ASD-STE100 writing rule). Run vault health check";
   };
   systemd.timers.kb-vault-health-check =
     mkKbTimer "Knowledgebase: weekly vault health check" "Sun *-*-* 06:00:00";
@@ -370,12 +372,17 @@ in
   };
 
   # Agenix creates ~/.aws and ~/.config/gh as root; hand them (and ~/workspace) to kay.
+  # Deploy the global ASD-STE100 writing rule into ~/.gemini/config/rules/ for all agy runs.
   # Obsidian Sync ignores dotfolders (.agents/), so vault skills live in _Meta/Skills/
   # (synced by Obsidian Sync) and are declaratively symlinked into .agents/skills here.
   systemd.tmpfiles.rules = [
     "d /home/kay/.aws 0700 kay kay -"
     "d /home/kay/.config 0700 kay kay -"
     "d /home/kay/.config/gh 0700 kay kay -"
+    "d /home/kay/.gemini 0755 kay kay -"
+    "d /home/kay/.gemini/config 0755 kay kay -"
+    "d /home/kay/.gemini/config/rules 0755 kay kay -"
+    "L+ /home/kay/.gemini/config/rules/asd-ste100.md - - - - ${./agy-rules/asd-ste100.md}"
     "d /home/kay/workspace 0755 kay kay -"
     "z /home/kay/workspace 0755 kay kay -"
     "d /home/kay/knowledgebase 0755 kay kay -"

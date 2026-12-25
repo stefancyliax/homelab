@@ -634,11 +634,12 @@ class GitHubWorker:
 
         lines.append("")
         lines.append(
-            "Remember: stay strictly inside this worktree, write all GitHub PRs/comments/metrics in English, "
-            "update Entropy on every ticket update (and set Entropy to 0/10 on the issue & PR once implemented), "
-            "include Risk (0-10) on the PR, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, "
-            "open Ready-for-Review PRs (never Draft), and end your final reply with the required "
-            "STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (with SUMMARY in concise German for Matrix)."
+            "Remember: stay strictly inside this worktree, write all GitHub PRs/comments/metrics and new docs in "
+            "pragmatic ASD-STE100 English (no bulk rewrites of untouched doc sections), update Entropy on every "
+            "ticket update (and set Entropy to 0/10 on the issue & PR once implemented), include Risk (0-10) on "
+            "the PR, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, open Ready-for-Review PRs (never Draft), "
+            "and end your final reply with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (write SUMMARY "
+            "in concise German using short active sentences, one idea per sentence, and consistent homelab terms)."
         )
         return "\n".join(lines)
 

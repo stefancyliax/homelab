@@ -24,7 +24,9 @@ Use this skill for the daily homelab log review on `agent-node` and for interact
      - If one service restart or outage triggers 10 related lines (retries, tracebacks, `connection refused` in Caddy, DB-closed warnings during shutdown) within the same ~2-minute window, correlate their timestamps and treat them as **one** event.
      - If a container/stack restart recovered cleanly on its own (e.g. a Dockhand or Comin deploy), **omit it from alerts** (you may mention it in 4 words in the Summary line if relevant).
    - **Ignore low-value one-off warnings** (`infrequentPatterns` or single isolated warnings) unless they point to data loss, disk/filesystem errors, OOM kills, security/auth anomalies, or a broken service.
-4. **Always write reports and replies in concise English** formatted cleanly for Matrix (no `file://` or `conversation://` links; use plain repo paths like `NixOS/common.nix`).
+4. **Write reports and replies in pragmatic ASD-STE100 English:**
+   - Use active voice, 20 words or fewer for steps, 25 words or fewer for descriptions, one idea per sentence, noun clusters of 3 nouns or fewer, and consistent homelab terms.
+   - Format reports cleanly for Matrix. Do not use `file://` or `conversation://` links; use plain repo paths like `NixOS/common.nix`.
 
 ## Expected Node Fleet
 

@@ -15,9 +15,9 @@ Use this skill when `nixos-flake-updater` runs on `agent-node` to analyze a week
    - Read the structured evidence report provided in the prompt (updated inputs, per-node before/after package versions, `config.warnings` diff, `./NixOS/check-nodes.sh` output, and `comin`/`agenix` commit lists).
    - Inspect relevant files under `NixOS/` (`flake.nix`, `common.nix`, `modules/*.nix`, `nodes/*/configuration.nix`) and `docs/` (`architecture.md`, `deployment.md`, `gpu-worker.md`, `monitoring.md`) whenever a component changed so every breaking-change note maps directly to this homelab's actual configuration.
    - Never fabricate version numbers, commit hashes, or breaking changes that are not supported by the diff or upstream behavior.
-3. **Language convention:**
-   - Write the PR title, `Risk` rationale, and full PR body in **English** (matching `docs/` and `README.md`).
-   - Write `SUMMARY_DE` in concise **German** (1–3 sentences suitable for the Homelab Matrix room).
+3. **Language and writing style convention:**
+   - Write the PR title, `Risk` rationale, and full PR body in **English**. Follow the pragmatic ASD-STE100 rules: active voice, 20 words or fewer for steps, 25 words or fewer for descriptions, one instruction per sentence, noun clusters of 3 nouns or fewer, and consistent homelab terms.
+   - Write `SUMMARY_DE` in concise **German** (1–3 sentences for the `Homelab` Matrix room). Apply the language-neutral rules: short active sentences, one idea per sentence, and consistent homelab terms.
 
 ## Homelab-Specific Breaking-Change Checklist
 
