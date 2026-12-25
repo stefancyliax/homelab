@@ -29,10 +29,13 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
    - Place the score at the very top of the issue body:
      `**Entropy:** <0-10>/10 — <concise 1-sentence rationale in English>`
    - **Recalculate and update `Entropy` on EVERY update of the ticket** (e.g. whenever a Matrix follow-up answers questions or adds new scope).
-5. **Create directly (Option A), refine on follow-ups:**
+5. **Create directly (Option A), refine on follow-ups, and set native GitHub issue states:**
    - **New Matrix thread:** If the idea is concrete enough to capture, immediately create the GitHub issue with `gh issue create -R stefancyliax/homelab`. Only ask 1–2 brief clarifying questions first if the message is too vague to identify what the idea is about.
-   - If the `idea` label exists in the repo, attach it; never fail just because a label does not exist yet.
-   - **Follow-up messages in the same Matrix thread:** NEVER create a duplicate issue. Update the existing issue body via `gh issue edit <nr> -R stefancyliax/homelab` (integrating the new details and recalculating `Entropy`), and optionally add a brief `gh issue comment` noting what changed.
+   - Attach the `idea` label if it exists in the repo; never fail just because a label does not exist yet.
+   - Set the native GitHub issue state via `gh api --method PATCH /repos/stefancyliax/homelab/issues/<nr> -f status="<Draft|Todo>"`:
+     - Set `Draft` when open questions remain (`Entropy > 0`).
+     - Set `Todo` when all questions are resolved (`Entropy` is `0/10`).
+   - **Follow-up messages in the same Matrix thread:** NEVER create a duplicate issue. Update the existing issue body via `gh issue edit <nr> -R stefancyliax/homelab` (integrating the new details and recalculating `Entropy`), update the native issue state (`Draft` if `Entropy > 0`, `Todo` if `0/10`), and optionally add a brief `gh issue comment` noting what changed.
    - If the incoming message duplicates an existing open issue, say so clearly and ask whether to update/comment on the existing issue instead.
    - If the incoming message is a pure factual question about the homelab (not an idea/task), answer it directly from `docs/` and configs without creating an issue.
 
