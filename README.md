@@ -1,37 +1,46 @@
 # Homelab
 
-This repository contains the configuration of my homelab: the operating systems, the containers and the dashboards. A push to `main` deploys each change.
+A fully open-source, GitOps-managed homelab — built as a learning project to explore NixOS, DevOps, and infrastructure-as-code.
 
-The homelab is a project to learn NixOS, Proxmox, Docker, GitOps and local AI. The repository is open source. [Agenix](https://github.com/ryantm/agenix) encrypts all secrets in it.
+## Why
 
-There are two Proxmox hosts (`phil` and `vault`), a GPU node for AI inference and an Intel NUC for development.
+This project exists to learn by doing. The goal is to build a full-featured homelab where **everything is defined in this repository** — from the operating system and its services down to the container deployments and monitoring dashboards. It's an ongoing experiment with NixOS, GitOps workflows, and modern DevOps tooling.
 
-## Documentation
+The repo is fully open source and designed to contain no secrets or attack surfaces. All sensitive credentials are encrypted at rest using [Agenix](https://github.com/ryantm/agenix) and decrypted only at deployment time by the target machines.
 
-| Document | Content |
-|---|---|
-| [Architecture](docs/architecture.md) | Hardware, network, nodes, workload placement and decisions |
-| [Deployment](docs/deployment.md) | NixOS nodes, secrets, containers, CI and single sign-on |
-| [Proxmox Setup](docs/proxmox-setup.md) | Storage, passthrough and settings for VMs |
-| [Services](docs/services.md) | Applications for users |
-| [AI Agents](docs/ai-agents.md) | AI agents and the services that they use |
-| [GPU Worker](docs/gpu-worker.md) | AI models and Wake-on-LAN |
-| [Home Assistant](docs/home-assistant.md) | Smart home |
-| [Monitoring](docs/monitoring.md) | Metrics, logs, dashboards and notifications |
-| [Backup](docs/backup.md) | Backup status and restore procedures |
-| [Scanner Service](storage-stack/scanner/README.md) | Document scanner |
+## Why this architecture?
 
-## Repository Structure
+This architecture is weird. I know. A pure NixOS architecture would have been cleaner and better documented in this repo. But I wanted to look at Proxmox for a long time and also not get rusty in the career-relevant skills like Docker.
 
-| Path | Content |
-|---|---|
-| `NixOS/` | Flake with the configuration of all NixOS nodes |
-| `*-stack/` | Docker Compose files, one directory for each node |
-| `docs/` | Documentation |
-| `.github/workflows/` | Workflows that deploy the stacks and evaluate the nodes |
-| `.agents/` | Rules and skills for AI agents |
+Overall I wanted to rework my homelab from years ago and learn about new tools and play around with local hosted AI.
 
-## Tasks
+## Architecture
+
+The homelab runs on two standalone Proxmox hosts, `phil` and `vault`, with multiple isolated VMs, plus a physical GPU workstation.
+
+For full hardware specs, networking, and service placement details, see [docs/architecture.md](docs/architecture.md).
+
+## Features & Status
+
+| Feature | Status | Details |
+|---|---|---|
+| NixOS Provisioning (Comin) | ✅ Done | [deployment.md](docs/deployment.md) |
+| Secrets Management (Agenix) | ✅ Done | [deployment.md](docs/deployment.md) |
+| GitOps App Deployment (Dockhand/Hawser) | ✅ Done | [deployment.md](docs/deployment.md) |
+| GitHub Actions CI/CD | ✅ Done | [deployment.md](docs/deployment.md) |
+| Dashboard (Homepage) | ✅ Done | [architecture.md](docs/architecture.md) |
+| Cloud Backups (ZeroByte) | ✅ Done | [backup.md](docs/backup.md) |
+| Monitoring (VictoriaMetrics/Grafana/Loki) | ✅ Done | [monitoring.md](docs/monitoring.md) |
+| GPU Worker / AI Stack (llama-swap) | ✅ Done | [gpu-worker.md](docs/gpu-worker.md) |
+| AI Agents (Antigravity, Hermes) | 🚧 Ongoing | [ai-agents.md](docs/ai-agents.md) |
+| Services (Paperless, Grimmory, etc.) | 🚧 Ongoing | [services.md](docs/services.md) |
+| Home Assistant | ✅ Done | [home-assistant.md](docs/home-assistant.md) |
+| NAS & Media on `vault` | 🚧 Ongoing | [architecture.md](docs/architecture.md#storage-node) |
+| Ingress & SSL (Caddy + Porkbun DNS) | ✅ Done | [architecture.md](docs/architecture.md#network) |
+| Single Sign-On (Authelia OIDC & Proxy) | ✅ Done | [deployment.md](docs/deployment.md#single-sign-on-sso) |
+| Scanner Service (HP ScanJet Pro 2600 f1) | ✅ Done | [scanner/README.md](storage-stack/scanner/README.md) |
+
+## To-Do
 
 This list contains only open tasks. Delete a task when it is complete. If the reason for a decision is important, add it to [Decisions](docs/architecture.md#decisions).
 
@@ -98,3 +107,39 @@ This list contains only open tasks. Delete a task when it is complete. If the re
 - [ ] **New guests:** Make sure that each node has scrape targets, a Homepage tile and the necessary Caddy routes.
 - [ ] **Docker rootless mode:** Find out if it is necessary and how it changes the permissions of volumes.
 - [ ] **Idle power of `vault`:** The CPU package does not go below state C3. In the BIOS, open **Advanced → Platform Misc Configuration** and set the DMI ASPM entries to L1. Then make sure that `powertop` shows C6 or lower. This can save approximately 2 W.
+
+## Repository Structure
+
+```
+homelab/
+├── NixOS/                  # NixOS configurations (Flake & Comin)
+│   ├── flake.nix           # Flake entry point
+│   ├── common.nix          # Shared base config for all nodes
+│   ├── nodes/              # Per-node configurations
+│   ├── modules/            # Reusable NixOS modules
+│   ├── secrets/            # Agenix-encrypted secret files (.age)
+│   └── secrets.nix         # SSH key → secret file mappings
+├── infra-stack/            # Ingress, SSO, dashboard and monitoring
+├── services-stack/         # User applications
+├── storage-stack/          # Media, files and scanner
+├── agent-tools-stack/      # Services for the AI agents
+├── work-tools-stack/       # Tools for work
+├── frigate-stack/          # Cameras (planned)
+├── docs/                   # Detailed documentation
+├── .agents/                # Rules and skills for the AI agents
+└── .github/workflows/      # CI/CD pipelines
+```
+
+## Documentation
+
+| Document | Description |
+|---|---|
+| [Architecture](docs/architecture.md) | Hardware specs, networking, VM landscape, and service placement |
+| [Proxmox Setup](docs/proxmox-setup.md) | Hypervisor configuration and VM provisioning baseline |
+| [Deployment](docs/deployment.md) | NixOS provisioning (Comin), app deployment (Dockhand/Hawser), CI/CD, and commands |
+| [Backup](docs/backup.md) | Backup strategy (ZeroByte, NAS copies) and recovery procedures |
+| [AI Agents](docs/ai-agents.md) | AI agents, Matrix, Executor, and the services they use |
+| [GPU Worker](docs/gpu-worker.md) | AI workstation provisioning and tooling |
+| [Services](docs/services.md) | Catalog of user-facing homelab services |
+| [Home Assistant](docs/home-assistant.md) | Smart home ecosystem and integrations |
+| [Monitoring](docs/monitoring.md) | VictoriaMetrics, Grafana, Loki, and ntfy monitoring stack |
