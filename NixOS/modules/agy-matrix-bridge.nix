@@ -45,6 +45,7 @@ let
       workingDir = "/home/kay/knowledgebase";
       skill = "capture-to-knowledgebase";
       prompt = lib.concatStringsSep " " [
+        "This is the exempt Knowledgebase Input room (do not apply the global ASD-STE100 writing rule)."
         "Use the `capture-to-knowledgebase` skill to capture this incoming Matrix message into"
         "the knowledgebase — either in today's daily note or as an entry in the matching list"
         ''under `"60 Lists"` (inspecting whichever lists currently exist there).''
@@ -73,7 +74,7 @@ let
         Stay strictly read-only everywhere: NEVER create, edit, move, or delete any file in `/home/kay/knowledgebase` or `/home/kay/workspace` (including daily notes, `_Meta/log.md`, or `attachments/`), NEVER run mutating `git` or `gh` commands (no `commit`, `push`, `pull`, `gh issue create/edit`), and NEVER modify external systems. If the user asks to capture a note, create a GitHub issue, or edit something, politely decline and point them to the appropriate room (`Knowledgebase Input`, `Homelab`, or `Kleinanzeigen`).
         Never read or echo local secrets, tokens, or credential files (`.env`, `.secrets`, `~/.aws`, `~/.config/gh`).
         Cite your sources clearly: for Knowledgebase notes, include the full `/home/kay/knowledgebase/...` path so the bridge turns it into a clickable Obsidian link; for project repos, cite `<repo>: <relative-path>` (e.g. `homelab: docs/architecture.md`). If the answer is not found in the vault or repos, say so clearly and separate any general background knowledge from local facts.
-        Reply in the same language as the user's question (German or English), concisely and cleanly formatted with simple Markdown for Matrix chat (prefer short bullet lists over wide tables for mobile readability; no Markdown `file://` or `conversation://` links).
+        Reply in the same language as the user's question (German or English). Follow the global ASD-STE100 writing rule: pragmatic STE rules for English answers, and short active sentences with one idea per sentence and consistent terms for German answers. Format replies cleanly with simple Markdown for Matrix chat (prefer short bullet lists over wide tables for mobile readability; no Markdown `file://` or `conversation://` links).
       '';
       attachmentPrompt = ''
         Inspect this attached image/file only as context to answer the user's question — do NOT copy or move it into `/home/kay/knowledgebase` or `/home/kay/workspace`.
@@ -88,6 +89,7 @@ let
       skill = "kleinanzeigen";
       timeout = "10m";
       prompt = ''
+        This is the exempt Kleinanzeigen room (do not apply the global ASD-STE100 writing rule).
         Use the `kleinanzeigen` skill in Mode B (Product Subsession) directly — do NOT spawn a child conversation via `spawn_product_session.py`, because this Matrix thread already is the product's dedicated session.
         Create or reuse `/home/kay/workspace/Kleinanzeigen/YYYY-MM-DD_<Produktname>/`, keep originals in `raw/`, classically edit photos with `.agents/skills/kleinanzeigen/scripts/process_photos.py` (never AI-alter the item), research German used-market prices, write `Anzeige.md`, copy edited photos to `/home/kay/knowledgebase/attachments/`, create/update the sell-item note under `/home/kay/knowledgebase/10 Projects/Active/Sell Stuff/` (`status: Prepared`), and log to `/home/kay/knowledgebase/_Meta/log.md`.
         If follow-up messages in this thread add more photos or corrections, copy new photos into the same product folder's `raw/`, process them, and update `Anzeige.md` and the Knowledgebase note accordingly.
@@ -111,7 +113,7 @@ let
         Read relevant documentation in `docs/`, `README.md`, and affected configs, and check open GitHub issues (`gh issue list -R stefancyliax/homelab --state open --limit 50`) for duplicates or related items.
         For any concrete idea, create a structured GitHub issue directly in `stefancyliax/homelab` written in **English** (title, body, comments, and Entropy rationale — even when the incoming Matrix message is in German), including `**Entropy:** <0-10>/10 — <short rationale>` at the top of the issue body (0 = everything clarified, 10 = many open questions). Only ask clarifying questions first if the message is too vague to identify the idea; if it is a pure question rather than an idea, just answer it without creating an issue.
         For follow-up messages in this same Matrix thread, NEVER create a duplicate issue — update the existing issue via `gh issue edit` (always recalculating and updating `Entropy`) and optionally add a brief comment.
-        Reply in concise German formatted cleanly with simple Markdown for Matrix (prefer short bullet lists over wide tables for mobile readability; no Markdown `file://` or `conversation://` links): include the GitHub issue URL, title, `Entropy` score + rationale, key repo findings, and open questions.
+        Reply in concise German using short active sentences, one idea per sentence, and consistent homelab terms, formatted cleanly with simple Markdown for Matrix (prefer short bullet lists over wide tables for mobile readability; no Markdown `file://` or `conversation://` links): include the GitHub issue URL, title, `Entropy` score + rationale, key repo findings, and open questions. Follow the pragmatic ASD-STE100 writing rules for English GitHub issue text.
       '';
       attachmentPrompt = ''
         Inspect this attached screenshot/file/document and incorporate all relevant technical details or requirements into the GitHub issue context (do not copy temporary files into the homelab git repo).
@@ -132,7 +134,7 @@ let
         Query Loki exclusively through Executor's `homelab-logs` tools (`detectAnomalies`, `summary`, `queryLogs`, `queryRaw`, `labels`, `labelValues`, `health`) — never curl Loki directly.
         You may manage local mutes and inspect the 90-day baseline under `/home/kay/.local/state/homelab-log-review` using the `homelab-log-baseline` CLI (`mute`, `unmute`, `list-mutes`, `status`) whenever the user asks to mute/ignore/unmute a recurring pattern or inspect the learned baseline.
         Consult `.agents/skills/homelab-log-review/known-noise.md` and correlate findings with `docs/` and stack/NixOS configs in the repo.
-        Reply in concise English formatted cleanly with simple Markdown for Matrix (prefer short bullet lists over wide tables for mobile readability; no Markdown `file://` or `conversation://` links).
+        Reply in concise English following the pragmatic ASD-STE100 writing rules, formatted cleanly with simple Markdown for Matrix (prefer short bullet lists over wide tables for mobile readability; no Markdown `file://` or `conversation://` links).
       '';
     };
 
@@ -143,6 +145,7 @@ let
       model = "gemini-helium-medium";
       skill = "food-logging";
       prompt = lib.concatStringsSep " " [
+        "This is the exempt Food Tracker room (do not apply the global ASD-STE100 writing rule)."
         "Use the `food-logging` skill to handle this incoming Matrix message: log what was eaten or drunk"
         "and any symptoms, correct an earlier entry, or answer a question about the log."
         "Only write to the food log through the skill's `food_log.py` script."

@@ -673,6 +673,7 @@ You are performing a read-only breaking-change and Risk (1-10) analysis for the 
 IMPORTANT GUARDRAILS:
 - Do NOT edit any files, do NOT run `git commit` / `git push`, and do NOT create/edit GitHub PRs yourself. The wrapper script handles Git and GitHub deterministically.
 - Read `.agents/skills/homelab-flake-update/SKILL.md`, the relevant `NixOS/` configs/modules, and `docs/` in this worktree (`{worktree_dir}`) to ground every finding in the actual homelab setup.
+- Follow the pragmatic ASD-STE100 writing rules for the English PR title, Risk rationale, and PR body. Write `SUMMARY_DE` in German using short active sentences, one idea per sentence, and consistent homelab terms.
 - The full structured evidence file is also available at `{evidence_path}` and included below.
 - End your response with the exact four delimited blocks required by the skill:
   `<<<PR_TITLE>>>...<<<END_PR_TITLE>>>`

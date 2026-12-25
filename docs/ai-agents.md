@@ -16,6 +16,7 @@ This document describes the AI agents on `agent-node` and the services on `agent
 - The agents are not in the NixOS configuration. They come from their own installers, thus they can update themselves. `modules/hermes.nix` supplies nix-ld and the tools for them.
 - The background services are systemd user services. They run without a login because linger is on for `kay`.
 - Claude Code is not used on this node.
+- A global rule applies ASD-STE100 to the text that `agy` writes. The rule is `nodes/agent-node/agy-rules/asd-ste100.md`. It also lists the exempt rooms and jobs.
 
 To install Antigravity again, run this command as `kay`:
 
@@ -78,21 +79,18 @@ To add a room:
 
 ## GitHub Issue Worker
 
-`agy-github-worker` changes an issue into a pull request. It starts when `stefancyliax` does one of these actions in `stefancyliax/homelab`:
+`agy-github-worker` improves issues and changes them into pull requests. It uses the skill `homelab-issue-to-pr`. It reacts only to `stefancyliax`:
 
-- assigns an issue to `bot-stefancyliax`
-- adds the label `agy`
-- writes a comment with `@bot-stefancyliax`
+| Action | Result |
+|---|---|
+| Write `@bot-stefancyliax` in an issue that is not assigned to the bot | The worker updates the issue and its `Entropy` score. It cannot change the repository |
+| Assign an issue to `bot-stefancyliax`, or write a comment in an assigned issue | The worker updates the issue. When `Entropy` is 0, it opens a pull request |
+| Write `@bot-stefancyliax` in a pull request | The worker continues the same session and changes the pull request |
 
-The worker does this sequence:
-
-1. It makes a Git worktree from `origin/main`.
-2. It runs `agy` with the skill `homelab-issue-to-pr`.
-3. It opens a pull request with a `Risk` score from 0 to 10. If the issue is not clear, it asks questions in the issue.
-4. It sends the status to the Matrix room `Homelab`.
-5. It deletes the worktree after the pull request is merged or closed.
-
-A comment with `@bot-stefancyliax` on the pull request continues the same session.
+- If there are open questions, the worker asks them in a GitHub comment, not in Matrix.
+- Each pull request has a `Risk` score from 0 to 10.
+- The worker makes its changes in a separate Git worktree. It deletes the worktree after the issue or the pull request is closed.
+- The Matrix room `Homelab` gets a message only for a new or changed pull request or for an error.
 
 ## Scheduled Jobs
 
@@ -149,7 +147,7 @@ curl -X POST http://10.1.23.12:8000/v1/models/deepdml/faster-whisper-large-v3-tu
 
 ## Executor
 
-[Executor](https://executor.sh/) is an MCP gateway. It gives the agents one endpoint for all connected accounts and services: `https://executor.home.stefancyliax.de/org/<org>/mcp`. Executor has its own login. Authelia is not in front of it, because the agents send a bearer token.
+[Executor](https://executor.sh/) is an MCP gateway. It gives the agents one endpoint for all connected accounts and services: `https://executor.home.stefancyliax.de/org/<org>/mcp`. Persons log in through [Authelia](deployment.md#executor). Caddy does not use forward auth here, because the agents send a bearer token.
 
 | App | Function |
 |---|---|
@@ -163,7 +161,21 @@ The source of the last three apps is in `agent-tools-stack/executor-apps/`.
 
 **CAUTION:** Install only apps that you wrote or examined. `EXECUTOR_APPS_ALLOW_PRIVATE_FETCH` gives all apps access to the LAN and Tailscale.
 
-**CAUTION:** Keep a copy of `encryption.key` from the volume `executor_data` in a different location. Without this key, you must connect each account again.
+The volume `executor_data` contains the database and the apps. Dockhand supplies the two keys as `BETTER_AUTH_SECRET` and `EXECUTOR_ENCRYPTION_KEY`.
+
+**CAUTION:** Keep a copy of `EXECUTOR_ENCRYPTION_KEY` in the password manager. Without this key, you must connect each account again.
+
+### Complete the SSO Setup
+
+If the variables are not set, Executor uses the key files in the volume and SSO is off.
+
+1. Set `BETTER_AUTH_SECRET` and `EXECUTOR_ENCRYPTION_KEY` in Dockhand. Use the original values from `auth-secret.key` and `encryption.key` in the volume.
+2. Set `EXECUTOR_CLIENT_SECRET` in Dockhand. This variable enables SSO.
+3. Deploy the stack.
+4. Log in with the password of the owner account.
+5. Connect the account to SSO on its Security page. The email address must be the same as in Authelia.
+6. Make sure that the SSO login operates.
+7. Delete the two key files from the volume.
 
 ## Agent Browser
 

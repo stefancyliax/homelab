@@ -248,6 +248,7 @@ The users are in `infra-stack/authelia/users_database.yml` with Argon2id passwor
 | Paperless-ngx | OIDC | `client_secret_basic`, no PKCE |
 | ZeroByte | OIDC | See [ZeroByte](#zerobyte) |
 | Jellyfin | OIDC | See [Jellyfin](#jellyfin) |
+| Executor | OIDC | See [Executor](#executor) |
 | Homepage, VictoriaMetrics, Paperless-GPT | Forward auth | |
 | Agent Browser UI, Hindsight UI (the two instances) | Forward auth | |
 | Grafana | Forward auth | Reads the user from the `Remote-User` header |
@@ -255,7 +256,7 @@ The users are in `infra-stack/authelia/users_database.yml` with Argon2id passwor
 | Frigate | 🔲 Forward auth | |
 | Hindsight API (the two instances), Speaches | None | API only, on the private network |
 | Garage S3 | None | Uses S3 access keys |
-| Executor, Synapse | None | Have their own logins |
+| Synapse | None | Has its own login |
 | Artifacts, ntfy, Obsidian link page | None | Open on the LAN and Tailscale |
 
 #### ZeroByte
@@ -271,3 +272,12 @@ Jellyfin uses the plugin [`9p4/jellyfin-plugin-sso`](https://github.com/9p4/jell
 - Set "Disable Pushed Authorization" in the plugin. The plugin uses two different authentication methods, but Authelia permits only one for each client.
 - Set "Scheme Override" to `https`, because Jellyfin is behind Caddy.
 - In the native applications, log in with Quick Connect.
+
+#### Executor
+
+- The client uses `client_secret_post` and PKCE. The callback path is `/api/auth/callback/sso`.
+- The Authelia policy `admins_only` permits only the group `admins`. Without it, each Authelia user gets an Executor account.
+- Agents use bearer tokens, not SSO.
+- You cannot set the password login to off.
+
+To complete the setup, see [ai-agents.md](ai-agents.md#complete-the-sso-setup).

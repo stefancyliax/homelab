@@ -59,8 +59,7 @@ This list contains only open tasks. Delete a task when it is complete. If the re
 - [ ] **Remove old data on `agent-node`:** Delete the user `hermes`, `/var/lib/hermes` and `~/.aws` of `stefan`.
 - [ ] **`nuc`:** Set up Antigravity Remote Control.
 - [ ] **Executor:**
-    - [ ] Set up SSO with Authelia (`SSO_*` variables).
-    - [ ] Move `BETTER_AUTH_SECRET` and `EXECUTOR_ENCRYPTION_KEY` from the volume to Dockhand.
+    - [ ] [Complete the SSO setup](docs/ai-agents.md#complete-the-sso-setup).
     - [ ] Make one organization for each group of agents.
     - [ ] Let `kay` connect only to Executor and the necessary services.
     - [ ] Make an artifacts app with pre-signed uploads for the skill `publish-s3`.

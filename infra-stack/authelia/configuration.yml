@@ -48,6 +48,13 @@ identity_providers:
         algorithm: RS256
         use: sig
         key: {{ secret "/config/secrets/oidc_rsa.pem" | mindent 10 "|" | msquote }}
+    authorization_policies:
+      # For apps that create an account for everyone Authelia lets through
+      admins_only:
+        default_policy: deny
+        rules:
+          - policy: one_factor
+            subject: "group:admins"
     clients:
       - client_id: grimmory
         client_name: Grimmory
@@ -181,4 +188,22 @@ identity_providers:
           - groups
         redirect_uris:
           - https://zerobyte.home.stefancyliax.de/api/auth/sso/callback/authelia
+
+      - client_id: executor
+        client_name: Executor
+        client_secret: '$pbkdf2-sha512$310000$W4rdDb866B09Z.3jkDGu0w$gKoWFAZZqaAIu4iYP7etImel/AmPw7FqFGk19NAVbvaeIhqGngmc8nitz1FQz7y6D2zPYyTXN45Ud5pD5bHUMA'
+        public: false
+        token_endpoint_auth_method: client_secret_post
+        authorization_policy: admins_only
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        response_types:
+          - code
+        scopes:
+          - openid
+          - profile
+          - email
+        redirect_uris:
+          - https://executor.home.stefancyliax.de/api/auth/callback/sso
 

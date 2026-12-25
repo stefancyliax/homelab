@@ -5,7 +5,7 @@ description: "Guidelines on how the project documentation should be structured, 
 
 # Guide for AI agent
 
-- Always read the full documentation in docs/ for context.
+- Always read the full documentation in `docs/` for context.
 
 ## Implementations
 
@@ -14,17 +14,13 @@ description: "Guidelines on how the project documentation should be structured, 
 - If the reason for a decision is important, add one row to "Decisions" in `docs/architecture.md`.
 - In case of any discrepancies, ask the user for resolution.
 
-## Documentation style
+## Writing Style (ASD-STE100)
 
-Write `README.md` and `docs/` in Simplified Technical English (ASD-STE100):
+- Write new English documentation, issues, pull requests, and comments using pragmatic ASD-STE100 rules: active voice, 20 words or fewer for procedural sentences, 25 words or fewer for descriptive sentences, one instruction per sentence, noun clusters of 3 nouns or fewer, and consistent homelab terms.
+- Use `NixOS/nodes/agent-node/agy-rules/asd-ste100.md` as the canonical writing rule and homelab glossary.
+- Do not bulk-rewrite existing documentation. Convert an existing section only when an implementation edits it.
 
-- Use a maximum of 20 words in a procedure sentence and 25 words in a description sentence.
-- Put one instruction in each step. Start the step with the verb.
-- Use the active voice and simple tenses. Do not use contractions.
-- Use one term for each thing.
-- Put a caution before the step that it applies to.
-
-Keep the documents short:
+## Short Documents
 
 - Describe the present state. Do not write history, completed migrations or removed services.
 - Write each fact in one document only. Link to it from other documents.

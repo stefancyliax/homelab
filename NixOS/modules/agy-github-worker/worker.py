@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """GitHub issue-to-PR worker for Antigravity (agy) on agent-node.
 
-Polls `stefancyliax/homelab` (ETag-cached, no public ingress) for:
-- Issues assigned to `bot-stefancyliax` or labeled `agy` by `stefancyliax`
-- Issue comments and PR comments/review comments by `stefancyliax` mentioning `@bot-stefancyliax`
+Polls `stefancyliax/homelab` (ETag-cached, no public ingress) for triggers strictly
+from `stefancyliax`:
+- Issues assigned to `bot-stefancyliax`: both the assignment event and every
+  subsequent comment by `stefancyliax` on the assigned issue trigger an issue +
+  Entropy update; open questions are asked in a GitHub comment (never Matrix),
+  and implementation + Ready-for-Review PR creation start once Entropy reaches 0/10.
+- Mentions of `@bot-stefancyliax` on unassigned issues: run strictly read-only
+  on `/home/kay/workspace/homelab` (via `bwrap`, no worktree or PR) to update
+  the issue body and Entropy value only.
+- PR conversation comments and inline review comments mentioning
+  `@bot-stefancyliax`: address review feedback in the PR worktree (open
+  questions are posted in a PR comment, never Matrix).
 
-Executes each trigger sequentially inside an isolated Git worktree branched from
-`origin/main` (keeping `/home/kay/workspace/homelab` untouched), runs `agy -p`
-with the repo's `homelab-issue-to-pr` skill, resumes sessions on follow-ups,
-posts status/clarification/error updates to the Homelab Matrix room via `@agy`,
-and cleans up worktrees once PRs are merged or closed.
+Posts Matrix notifications to the Homelab room via `@agy` only when a PR is
+opened/updated or on worker errors, and cleans up worktrees once PRs or issues
+are closed.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -130,7 +138,6 @@ class Config:
     github_token: str
     bot_user: str
     allowed_actor: str
-    trigger_label: str
     repo_dir: Path
     state_dir: Path
     worktrees_dir: Path
@@ -143,6 +150,7 @@ class Config:
     matrix_homeserver: str
     matrix_access_token: str
     matrix_room_id: str
+    bwrap_bin: str | None = None
 
     @property
     def repo_owner(self) -> str:
@@ -178,7 +186,6 @@ class Config:
             github_token=gh_token,
             bot_user=bot_user,
             allowed_actor=allowed_actor,
-            trigger_label=os.environ.get("GITHUB_TRIGGER_LABEL", "agy").strip() or "agy",
             repo_dir=Path(os.environ.get("REPO_DIR", "/home/kay/workspace/homelab")),
             state_dir=state_dir,
             worktrees_dir=state_dir / "worktrees",
@@ -191,6 +198,7 @@ class Config:
             matrix_homeserver=os.environ.get("MATRIX_HOMESERVER", "http://10.1.23.12:8008").rstrip("/"),
             matrix_access_token=matrix_token,
             matrix_room_id=matrix_room_id,
+            bwrap_bin=os.environ.get("BWRAP_BIN", "").strip() or None,
         )
 
 
@@ -273,14 +281,21 @@ def extract_metric_from_body(body: str, metric: str) -> str | None:
     return None
 
 
+def is_entropy_zero(entropy: str | None) -> bool:
+    if not entropy:
+        return False
+    return bool(re.match(r"^\s*0(?:\s*/\s*10)?(?:\b|$)", entropy))
+
+
 @dataclasses.dataclass
 class Trigger:
     trigger_id: str
-    kind: str  # issue_assigned | issue_labeled | issue_comment | pr_comment | pr_review_comment
+    kind: str  # issue_assigned | issue_assigned_comment | issue_mention_update | pr_comment | pr_review_comment
     number: int  # issue or PR number
     is_pr: bool
     title: str
     html_url: str
+    is_assigned: bool = False
     comment_id: int | None = None
     comment_body: str | None = None
     comment_url: str | None = None
@@ -592,23 +607,80 @@ class GitHubWorker:
             )
             return wt_path, branch
 
+    async def refresh_repo_readonly_safe(self) -> None:
+        """Fast-forward the clean main checkout so read-only issue updates see latest docs."""
+        async with self.git_lock:
+            rc, branch, _ = await self.run_git(
+                self.config.repo_dir, "rev-parse", "--abbrev-ref", "HEAD", check=False
+            )
+            if rc != 0 or branch != "main":
+                return
+            _, status, _ = await self.run_git(
+                self.config.repo_dir, "status", "--porcelain", check=False
+            )
+            if status:
+                return
+            await self.run_git(self.config.repo_dir, "fetch", "origin", "--prune", check=False)
+            await self.run_git(
+                self.config.repo_dir, "merge", "--ff-only", "origin/main", check=False
+            )
+
     def build_prompt(
         self,
         trigger: Trigger,
-        worktree_path: Path,
-        branch: str,
+        workdir: Path,
+        branch: str | None,
         item: dict[str, Any],
         is_followup: bool,
     ) -> str:
         lines: list[str] = []
+
+        if trigger.kind == "issue_mention_update":
+            if is_followup:
+                lines.append(
+                    f"Follow-up `@bot-stefancyliax` mention on unassigned Issue #{trigger.number} "
+                    f"(Issue Refinement Only — read-only on repo):"
+                )
+            else:
+                lines.append(
+                    "Use the `homelab-issue-to-pr` skill in **Issue Refinement Only** mode "
+                    "(read-only on the repository — `bot-stefancyliax` is mentioned, NOT assigned)."
+                )
+                lines.append("")
+                lines.append(f"- Repository: `{self.config.github_repo}`")
+                lines.append(f"- Read-only repo path (cwd): `{workdir}`")
+                lines.append(f"- Trigger: `{trigger.kind}` by `@{self.config.allowed_actor}`")
+            lines.append(f"- Target Issue: #{trigger.number} — {trigger.title} ({trigger.html_url})")
+            if trigger.comment_body:
+                lines.append("")
+                lines.append(f"Triggering comment from @{self.config.allowed_actor}:")
+                lines.append(trigger.comment_body)
+            lines.append("")
+            lines.append(
+                "STRICT RULES FOR MENTION-ONLY ISSUE UPDATE: "
+                "Do NOT edit any repository files, do NOT create a branch, and do NOT start implementation or create a PR — "
+                "even if Entropy reaches 0/10! Implementation ONLY starts when `bot-stefancyliax` is assigned to the issue. "
+                "Read the full issue + all comments and relevant `docs/` / configs, update the issue body via `gh issue edit` "
+                "in pragmatic ASD-STE100 English to incorporate the new input and recalculate "
+                "`**Entropy:** <0-10>/10 — <rationale in English>`, and post a concise ASD-STE100 English comment on the issue "
+                "summarizing the update plus any remaining numbered open questions "
+                "(or confirming Entropy is now `0/10` and ready to assign `bot-stefancyliax` to start implementation). "
+                "End your final reply with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer using "
+                "`STATUS: ISSUE_UPDATED`, `PR_URL: NONE`, and `RISK: N/A` (write SUMMARY in concise German using short active "
+                "sentences, one idea per sentence, and consistent homelab terms)."
+            )
+            return "\n".join(lines)
+
         if is_followup:
             lines.append(f"Follow-up trigger from GitHub ({trigger.kind}) for #{trigger.number}:")
         else:
-            lines.append("Use the `homelab-issue-to-pr` skill in this worktree.")
+            mode_label = "PR Follow-up" if trigger.is_pr else "Assigned Issue"
+            lines.append(f"Use the `homelab-issue-to-pr` skill in this worktree ({mode_label} mode).")
             lines.append("")
             lines.append(f"- Repository: `{self.config.github_repo}`")
-            lines.append(f"- Worktree path (cwd): `{worktree_path}`")
-            lines.append(f"- Feature branch: `{branch}` (branched from `origin/main`)")
+            lines.append(f"- Worktree path (cwd): `{workdir}`")
+            if branch:
+                lines.append(f"- Feature branch: `{branch}` (branched from `origin/main`)")
             lines.append(f"- Trigger: `{trigger.kind}` by `@{self.config.allowed_actor}`")
 
         if trigger.is_pr:
@@ -622,7 +694,7 @@ class GitHubWorker:
 
         if trigger.comment_body:
             lines.append("")
-            lines.append("Triggering comment from @stefancyliax:")
+            lines.append(f"Triggering comment from @{self.config.allowed_actor}:")
             if trigger.review_path:
                 loc = f"{trigger.review_path}:{trigger.review_line}" if trigger.review_line else trigger.review_path
                 lines.append(f"(Inline review comment on `{loc}`)")
@@ -633,22 +705,48 @@ class GitHubWorker:
             lines.append(trigger.comment_body)
 
         lines.append("")
-        lines.append(
-            "Remember: stay strictly inside this worktree, write all GitHub PRs/comments/metrics in English, "
-            "update Entropy on every ticket update (and set Entropy to 0/10 on the issue & PR once implemented), "
-            "include Risk (0-10) on the PR, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, "
-            "open Ready-for-Review PRs (never Draft), and end your final reply with the required "
-            "STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (with SUMMARY in concise German for Matrix)."
-        )
+        if trigger.is_pr:
+            lines.append(
+                "Remember: stay strictly inside this worktree, write all GitHub PRs/comments/metrics and new docs in "
+                "pragmatic ASD-STE100 English (no bulk rewrites of untouched doc sections). "
+                "If the PR feedback has ambiguities or open questions, do NOT guess — post concise numbered clarifying "
+                "questions in ASD-STE100 English as a GitHub comment on the PR and finish with `STATUS: NEEDS_CLARIFICATION`. "
+                "Otherwise implement the requested changes, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, "
+                "update `Risk` (0-10) and `Entropy: 0/10` on the PR, post a concise reply comment on the PR, and end "
+                "with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (`STATUS: PR_UPDATED`, write SUMMARY in concise "
+                "German using short active sentences, one idea per sentence, and consistent homelab terms)."
+            )
+        else:
+            lines.append(
+                "Remember: stay strictly inside this worktree and write all GitHub issue/PR updates, comments, metrics, "
+                "and new docs in pragmatic ASD-STE100 English (no bulk rewrites of untouched doc sections). "
+                "First, ALWAYS update the issue body via `gh issue edit` to integrate any new details/answers from comments "
+                "and recalculate `**Entropy:** <0-10>/10 — <rationale in English>`. "
+                "STRICT ENTROPY GATE: ALL open questions MUST be clarified in the issue before implementation starts. "
+                "If ANY open questions remain (`Entropy > 0`), do NOT implement and do NOT create a PR — post concise numbered "
+                "clarifying questions in ASD-STE100 English as a comment on the issue (noting `@stefancyliax` can simply reply in "
+                "a comment on the issue while `bot-stefancyliax` is assigned) and finish with `STATUS: NEEDS_CLARIFICATION`, "
+                "`PR_URL: NONE`, `RISK: N/A`. "
+                "Once `Entropy` reaches `0/10` (all open questions clarified), immediately implement the changes in this worktree, "
+                "update `docs/` and `README.md`, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, commit & push, "
+                "keep issue `Entropy` at `0/10`, include `Risk` (0-10) on the Ready-for-Review PR (never Draft), and end "
+                "with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (write SUMMARY in concise German using short active "
+                "sentences, one idea per sentence, and consistent homelab terms)."
+            )
         return "\n".join(lines)
 
-    async def run_agy(
-        self, worktree_path: Path, prompt: str, conversation_id: str | None
-    ) -> AgyResult:
-        cmd = [self.config.agy_bin]
+    def build_agy_command(
+        self,
+        workdir: Path,
+        prompt: str,
+        conversation_id: str | None,
+        *,
+        read_only_dirs: tuple[Path, ...] = (),
+    ) -> list[str]:
+        agy_cmd = [self.config.agy_bin]
         if self.config.agy_project:
-            cmd.extend(["--project", self.config.agy_project])
-        cmd.extend(
+            agy_cmd.extend(["--project", self.config.agy_project])
+        agy_cmd.extend(
             [
                 "--model",
                 self.config.agy_model,
@@ -660,21 +758,50 @@ class GitHubWorker:
             ]
         )
         if conversation_id:
-            cmd.extend(["--conversation", conversation_id])
-        cmd.extend(["-p", prompt])
+            agy_cmd.extend(["--conversation", conversation_id])
+        agy_cmd.extend(["-p", prompt])
+
+        if not read_only_dirs:
+            return agy_cmd
+
+        bwrap_bin = self.config.bwrap_bin or shutil.which("bwrap")
+        if not bwrap_bin:
+            raise RuntimeError(
+                "Read-only issue update requires bwrap, but BWRAP_BIN is not configured or found in PATH"
+            )
+
+        cmd = [bwrap_bin, "--dev-bind", "/", "/"]
+        for ro_dir in read_only_dirs:
+            ro_str = str(ro_dir)
+            cmd.extend(["--ro-bind", ro_str, ro_str])
+        cmd.extend(["--chdir", str(workdir), "--die-with-parent", "--", *agy_cmd])
+        return cmd
+
+    async def run_agy(
+        self,
+        workdir: Path,
+        prompt: str,
+        conversation_id: str | None,
+        *,
+        read_only_dirs: tuple[Path, ...] = (),
+    ) -> AgyResult:
+        cmd = self.build_agy_command(
+            workdir, prompt, conversation_id, read_only_dirs=read_only_dirs
+        )
 
         env = os.environ.copy()
         env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
 
         LOG.info(
-            "Running agy (cwd=%s, model=%s, resume=%s)",
-            worktree_path,
+            "Running agy (cwd=%s, model=%s, resume=%s, readonly=%s)",
+            workdir,
             self.config.agy_model,
             conversation_id or "new",
+            bool(read_only_dirs),
         )
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=str(worktree_path),
+            cwd=str(workdir),
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -700,10 +827,42 @@ class GitHubWorker:
             raise RuntimeError(f"agy returned status {result.status}: {result.response[:500]}")
         return result
 
+    async def _run_agy_with_fallback(
+        self,
+        trigger: Trigger,
+        workdir: Path,
+        branch: str | None,
+        item: dict[str, Any],
+        existing_conv_id: str | None,
+        *,
+        read_only_dirs: tuple[Path, ...] = (),
+    ) -> AgyResult:
+        prompt = self.build_prompt(
+            trigger, workdir, branch, item, is_followup=existing_conv_id is not None
+        )
+        try:
+            return await self.run_agy(
+                workdir, prompt, existing_conv_id, read_only_dirs=read_only_dirs
+            )
+        except RuntimeError as exc:
+            if existing_conv_id is not None:
+                LOG.warning(
+                    "Resuming conversation %s failed (%s); retrying in a fresh session",
+                    existing_conv_id,
+                    exc,
+                )
+                fresh_prompt = self.build_prompt(
+                    trigger, workdir, branch, item, is_followup=False
+                )
+                return await self.run_agy(
+                    workdir, fresh_prompt, None, read_only_dirs=read_only_dirs
+                )
+            raise
+
     async def process_trigger(self, trigger: Trigger) -> None:
         item_key, item = self.state.get_item_for_trigger(trigger)
-        issue_num: int | None = item.get("issue_number") if not trigger.is_pr else item.get("issue_number")
-        existing_conv_id: str | None = item.get("conversation_id")
+        issue_num: int | None = item.get("issue_number")
+        is_mention_only = trigger.kind == "issue_mention_update"
 
         LOG.info("Processing %s on #%d (%s)", trigger.kind, trigger.number, trigger.trigger_id)
         await self.add_reaction(trigger, "eyes")
@@ -711,30 +870,52 @@ class GitHubWorker:
             await self.add_labels(trigger.number, [IN_PROGRESS_LABEL])
 
         try:
+            if is_mention_only:
+                existing_conv_id: str | None = item.get("refine_conversation_id")
+                await self.refresh_repo_readonly_safe()
+                result = await self._run_agy_with_fallback(
+                    trigger,
+                    self.config.repo_dir,
+                    None,
+                    item,
+                    existing_conv_id,
+                    read_only_dirs=(self.config.repo_dir,),
+                )
+                conv_id = result.conversation_id or existing_conv_id
+                if conv_id:
+                    item["refine_conversation_id"] = conv_id
+
+                footer = parse_footer_fields(result.response)
+                entropy = footer.get("entropy")
+                if not entropy:
+                    iss_data = await self.gh_get(self._repo_path(f"/issues/{trigger.number}"))
+                    if isinstance(iss_data, dict):
+                        entropy = extract_metric_from_body(
+                            str(iss_data.get("body") or ""), "Entropy"
+                        )
+
+                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
+                if is_entropy_zero(entropy):
+                    await self.remove_label(trigger.number, NEEDS_INFO_LABEL)
+                await self.add_reaction(trigger, "+1")
+                item["updated_at"] = time.time()
+                LOG.info(
+                    "Completed mention-only issue update on #%d (Entropy: %s, no Matrix notification)",
+                    trigger.number,
+                    entropy or "unknown",
+                )
+                return
+
+            existing_conv_id = item.get("conversation_id")
             wt_path, branch = await self.ensure_worktree(trigger, item)
             item["worktree_path"] = str(wt_path)
             item["branch"] = branch
             item["updated_at"] = time.time()
             self.state.save()
 
-            prompt = self.build_prompt(
-                trigger, wt_path, branch, item, is_followup=existing_conv_id is not None
+            result = await self._run_agy_with_fallback(
+                trigger, wt_path, branch, item, existing_conv_id
             )
-            try:
-                result = await self.run_agy(wt_path, prompt, existing_conv_id)
-            except RuntimeError as exc:
-                if existing_conv_id is not None:
-                    LOG.warning(
-                        "Resuming conversation %s failed (%s); retrying in a fresh session",
-                        existing_conv_id,
-                        exc,
-                    )
-                    fresh_prompt = self.build_prompt(
-                        trigger, wt_path, branch, item, is_followup=False
-                    )
-                    result = await self.run_agy(wt_path, fresh_prompt, None)
-                else:
-                    raise
 
             conv_id = result.conversation_id or existing_conv_id
             if conv_id:
@@ -773,30 +954,41 @@ class GitHubWorker:
                 if isinstance(iss_data, dict):
                     entropy = entropy or extract_metric_from_body(str(iss_data.get("body") or ""), "Entropy")
 
-            summary = footer.get("summary") or result.response.splitlines()[0][:240]
+            summary = footer.get("summary") or (
+                result.response.splitlines()[0][:240] if result.response else ""
+            )
 
-            if status == "NEEDS_CLARIFICATION" or (not pr_url and not trigger.is_pr):
+            if status == "NEEDS_CLARIFICATION":
                 if not trigger.is_pr:
                     await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
                     await self.add_labels(trigger.number, [NEEDS_INFO_LABEL])
-                plain = (
-                    f"❓ Rückfragen zu #{trigger.number} ({trigger.title})\n"
-                    f"Entropy: {entropy or 'offen'}\n"
-                    f"{summary}\n"
-                    f"{trigger.html_url}"
+                LOG.info(
+                    "Clarification needed on #%d (Entropy: %s); questions posted on GitHub, no Matrix notification",
+                    trigger.number,
+                    entropy or "unknown",
                 )
-                formatted = (
-                    f"<p><b>❓ Rückfragen zu #{trigger.number}</b> ({html.escape(trigger.title)})<br>"
-                    f"<b>Entropy:</b> {render_inline_markdown_to_matrix_html(entropy or 'offen')}<br>"
-                    f"{render_inline_markdown_to_matrix_html(summary)}<br>"
-                    f'<a href="{html.escape(trigger.html_url, quote=True)}">{html.escape(trigger.html_url)}</a></p>'
+            elif status == "ISSUE_UPDATED" and not trigger.is_pr:
+                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
+                if is_entropy_zero(entropy):
+                    await self.remove_label(trigger.number, NEEDS_INFO_LABEL)
+                await self.add_reaction(trigger, "+1")
+                LOG.info(
+                    "Issue #%d updated without PR changes (Entropy: %s, no Matrix notification)",
+                    trigger.number,
+                    entropy or "unknown",
                 )
-                await self.send_matrix_message(plain, formatted)
+            elif not pr_url and not trigger.is_pr:
+                await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
+                await self.add_labels(trigger.number, [NEEDS_INFO_LABEL])
+                LOG.info(
+                    "No PR opened for #%d (Entropy: %s); leaving clarification in GitHub comments",
+                    trigger.number,
+                    entropy or "unknown",
+                )
             else:
                 if not trigger.is_pr:
                     await self.remove_label(trigger.number, IN_PROGRESS_LABEL)
                     await self.remove_label(trigger.number, NEEDS_INFO_LABEL)
-                    await self.remove_label(trigger.number, self.config.trigger_label)
                     await self.add_labels(trigger.number, [PR_OPEN_LABEL])
                 await self.add_reaction(trigger, "rocket")
 
@@ -923,12 +1115,13 @@ class GitHubWorker:
         if changed:
             self.state.save()
 
-    async def enqueue(self, trigger: Trigger) -> None:
+    async def enqueue(self, trigger: Trigger) -> bool:
         if self.state.is_processed(trigger.trigger_id) or trigger.trigger_id in self.enqueued_ids:
-            return
+            return False
         self.enqueued_ids.add(trigger.trigger_id)
         await self.queue.put(trigger)
         LOG.info("Enqueued %s on #%d (%s)", trigger.kind, trigger.number, trigger.trigger_id)
+        return True
 
     async def initial_sync_if_needed(self) -> None:
         if self.state.initialized:
@@ -954,7 +1147,10 @@ class GitHubWorker:
         LOG.info("Initial GitHub state initialized (comments_since=%s)", now_iso)
 
     async def poll_once(self) -> None:
-        # 1. Check open issues for assignment to bot or trigger label
+        state_dirty = False
+        assigned_in_this_poll: set[int] = set()
+
+        # 1. Check open issues assigned to bot-stefancyliax
         issues = await self.gh_get(
             self._repo_path("/issues"),
             params={"state": "open", "sort": "updated", "direction": "desc", "per_page": 50},
@@ -973,9 +1169,7 @@ class GitHubWorker:
                 assignees = {
                     str(a.get("login") or "").lower() for a in (iss.get("assignees") or [])
                 }
-                is_assigned = self.config.bot_user.lower() in assignees
-                is_labeled = self.config.trigger_label in labels
-                if not (is_assigned or is_labeled):
+                if self.config.bot_user.lower() not in assignees:
                     continue
 
                 num = int(iss["number"])
@@ -986,46 +1180,40 @@ class GitHubWorker:
                 if not isinstance(events, list):
                     continue
 
-                latest_trigger: tuple[str, str] | None = None
+                latest_trigger_id: str | None = None
                 for ev in reversed(events):
-                    ev_type = ev.get("event")
-                    if ev_type == "assigned":
-                        # GitHub's /issues/{n}/events quirk: for `assigned` events, `actor` is the
-                        # assignee, while `assigner` is the user who performed the assignment.
-                        who = str((ev.get("assigner") or ev.get("actor") or {}).get("login") or "").lower()
-                        if (
-                            is_assigned
-                            and who == self.config.allowed_actor.lower()
-                            and str((ev.get("assignee") or {}).get("login") or "").lower()
-                            == self.config.bot_user.lower()
-                        ):
-                            latest_trigger = (f"event:{ev['id']}", "issue_assigned")
-                            break
-                    elif ev_type == "labeled":
-                        who = str((ev.get("actor") or {}).get("login") or "").lower()
-                        if (
-                            is_labeled
-                            and who == self.config.allowed_actor.lower()
-                            and str((ev.get("label") or {}).get("name") or "")
-                            == self.config.trigger_label
-                        ):
-                            latest_trigger = (f"event:{ev['id']}", "issue_labeled")
-                            break
+                    if ev.get("event") != "assigned":
+                        continue
+                    # GitHub's /issues/{n}/events quirk: for `assigned` events, `actor` is the
+                    # assignee, while `assigner` is the user who performed the assignment.
+                    who = str((ev.get("assigner") or ev.get("actor") or {}).get("login") or "").lower()
+                    if (
+                        who == self.config.allowed_actor.lower()
+                        and str((ev.get("assignee") or {}).get("login") or "").lower()
+                        == self.config.bot_user.lower()
+                    ):
+                        latest_trigger_id = f"event:{ev['id']}"
+                        break
 
-                if latest_trigger:
-                    trig_id, kind = latest_trigger
-                    await self.enqueue(
+                if latest_trigger_id:
+                    enqueued = await self.enqueue(
                         Trigger(
-                            trigger_id=trig_id,
-                            kind=kind,
+                            trigger_id=latest_trigger_id,
+                            kind="issue_assigned",
                             number=num,
                             is_pr=False,
                             title=str(iss.get("title") or ""),
                             html_url=str(iss.get("html_url") or ""),
+                            is_assigned=True,
                         )
                     )
+                    if enqueued:
+                        assigned_in_this_poll.add(num)
 
-        # 2. Check issue & PR conversation comments mentioning @bot
+        # 2. Check issue & PR conversation comments by stefancyliax:
+        #    - On assigned issues: every comment triggers bot (issue update + Entropy -> PR once 0/10)
+        #    - On unassigned issues: only @bot-stefancyliax mentions trigger read-only issue + Entropy update
+        #    - On PRs: only @bot-stefancyliax mentions trigger PR follow-up
         since = self.state.comments_since
         params: dict[str, Any] = {"sort": "created", "direction": "asc", "per_page": 50}
         if since:
@@ -1049,35 +1237,92 @@ class GitHubWorker:
                 if author != self.config.allowed_actor.lower():
                     continue
                 body = str(c.get("body") or "")
-                if not mentions_bot(body, self.config.bot_user):
+                has_mention = mentions_bot(body, self.config.bot_user)
+                seen_unassigned_id = f"issue_comment_seen_unassigned:{cid}"
+                if not has_mention and self.state.is_processed(seen_unassigned_id):
                     continue
 
                 num = extract_number_from_api_url(str(c.get("issue_url") or ""))
                 if num is None:
                     continue
+                if num in assigned_in_this_poll:
+                    # The freshly enqueued `issue_assigned` trigger will read all comments on this issue.
+                    self.state.mark_processed(trig_id)
+                    state_dirty = True
+                    continue
+
                 parent = await self.gh_get(self._repo_path(f"/issues/{num}"))
                 if not isinstance(parent, dict) or parent.get("state") != "open":
                     self.state.mark_processed(trig_id)
+                    state_dirty = True
                     continue
                 parent_author = str((parent.get("user") or {}).get("login") or "").lower()
                 if parent_author not in self.config.allowed_authors:
                     self.state.mark_processed(trig_id)
+                    state_dirty = True
                     continue
 
                 is_pr = "pull_request" in parent
-                await self.enqueue(
-                    Trigger(
-                        trigger_id=trig_id,
-                        kind="pr_comment" if is_pr else "issue_comment",
-                        number=num,
-                        is_pr=is_pr,
-                        title=str(parent.get("title") or ""),
-                        html_url=str(parent.get("html_url") or ""),
-                        comment_id=int(cid),
-                        comment_body=body,
-                        comment_url=str(c.get("html_url") or ""),
+                if is_pr:
+                    if not has_mention:
+                        self.state.mark_processed(seen_unassigned_id)
+                        state_dirty = True
+                        continue
+                    await self.enqueue(
+                        Trigger(
+                            trigger_id=trig_id,
+                            kind="pr_comment",
+                            number=num,
+                            is_pr=True,
+                            title=str(parent.get("title") or ""),
+                            html_url=str(parent.get("html_url") or ""),
+                            comment_id=int(cid),
+                            comment_body=body,
+                            comment_url=str(c.get("html_url") or ""),
+                        )
                     )
-                )
+                    continue
+
+                parent_assignees = {
+                    str(a.get("login") or "").lower() for a in (parent.get("assignees") or [])
+                }
+                is_assigned = self.config.bot_user.lower() in parent_assignees
+                if is_assigned:
+                    await self.enqueue(
+                        Trigger(
+                            trigger_id=trig_id,
+                            kind="issue_assigned_comment",
+                            number=num,
+                            is_pr=False,
+                            title=str(parent.get("title") or ""),
+                            html_url=str(parent.get("html_url") or ""),
+                            is_assigned=True,
+                            comment_id=int(cid),
+                            comment_body=body,
+                            comment_url=str(c.get("html_url") or ""),
+                        )
+                    )
+                elif has_mention:
+                    await self.enqueue(
+                        Trigger(
+                            trigger_id=trig_id,
+                            kind="issue_mention_update",
+                            number=num,
+                            is_pr=False,
+                            title=str(parent.get("title") or ""),
+                            html_url=str(parent.get("html_url") or ""),
+                            is_assigned=False,
+                            comment_id=int(cid),
+                            comment_body=body,
+                            comment_url=str(c.get("html_url") or ""),
+                        )
+                    )
+                else:
+                    # Remember this non-mention comment on an unassigned issue so it never
+                    # fires retroactively if the issue is assigned later, while still allowing
+                    # an edit that adds `@bot-stefancyliax` to trigger.
+                    self.state.mark_processed(seen_unassigned_id)
+                    state_dirty = True
 
         # 3. Check inline PR review comments mentioning @bot
         review_comments = await self.gh_get(
@@ -1106,10 +1351,12 @@ class GitHubWorker:
                 pr_data = await self.gh_get(self._repo_path(f"/pulls/{pr_num}"))
                 if not isinstance(pr_data, dict) or pr_data.get("state") != "open":
                     self.state.mark_processed(trig_id)
+                    state_dirty = True
                     continue
                 pr_author = str((pr_data.get("user") or {}).get("login") or "").lower()
                 if pr_author not in self.config.allowed_authors:
                     self.state.mark_processed(trig_id)
+                    state_dirty = True
                     continue
 
                 await self.enqueue(
@@ -1139,9 +1386,12 @@ class GitHubWorker:
                     self.state.comments_since = watermark
                     self.etags.pop("issue_comments", None)
                     self.etags.pop("pr_comments", None)
-                    self.state.save()
+                    state_dirty = True
             except ValueError:
                 pass
+
+        if state_dirty:
+            self.state.save()
 
     async def worker_loop(self) -> None:
         last_housekeeping = time.time()
