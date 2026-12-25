@@ -1,371 +1,186 @@
-# Architecture Overview
+# Architecture
 
-This document describes the physical and virtual infrastructure of the homelab, including hardware, networking, and how services are distributed across nodes.
+This document describes the hardware, the network and the location of each service. This repository is the only source of truth for the nodes and the containers. See [deployment.md](deployment.md).
 
 ## Hardware
 
-### Proxmox Host `phil`
+| Host | Function | CPU | GPU | RAM |
+|---|---|---|---|---|
+| `phil` | Proxmox host: control plane and light applications | Intel Core i5-1235U | Iris Xe (80 EU), 🔲 planned for `frigate-node` | 32 GB |
+| `vault` | Proxmox host: storage, media, builds and agents | Intel Core i5-12600K | UHD 770 (32 EU), used by `storage-node` | 48 GB |
+| `gpu-worker` | AI inference. On only when necessary. See [gpu-worker.md](gpu-worker.md) | Desktop CPU | Nvidia RTX 5060 Ti 16 GB | – |
+| `nuc` | Development. Can be off | Intel Core i3-8109U | Iris Plus 655 | 16 GB |
 
-| Component | Spec |
+For the disks of the Proxmox hosts, see [proxmox-setup.md](proxmox-setup.md#storage).
+
+### `nuc`
+
+- `nuc` is a physical NixOS node with Claude Code and git. 🔲 Planned: Antigravity Remote Control.
+- Use Ethernet only. USB 3 interference stopped the Wi-Fi connection. Wi-Fi and Ethernet in the same subnet also caused routing errors.
+- A webcam and an ESP32 are connected through USB. `stefan` is in the `video` and `dialout` groups and can use them without sudo.
+
+To install the node, see [deployment.md](deployment.md#install-nuc).
+
+## Network
+
+| Item | Solution |
 |---|---|
-| CPU | Intel Core i5-1235U |
-| iGPU | Iris Xe (80 EU) — 🔲 planned passthrough to `frigate-node` |
-| RAM | 32 GB |
-| Storage | Boot SSD (`local`, `local-lvm`), a 500 GB Samsung 860 EVO passed through to `services-node`, and a 512 GB SanDisk Ultra 3D (🔲 for Frigate). See [proxmox-setup.md](proxmox-setup.md#storage-configuration) |
+| DHCP and local DNS | Unifi |
+| IoT devices | Isolated VLAN |
+| Remote access | Tailscale with MagicDNS |
+| Public access | None. The WAN router does not forward ports |
+| TLS | Caddy on `infra-node`, with a wildcard certificate from the Porkbun DNS-01 challenge |
 
-Runs the control plane and the light application VMs. See [proxmox-setup.md](proxmox-setup.md) for the hypervisor configuration details.
+### DNS
 
-### Proxmox Host `vault`
+All services use the domain `*.home.stefancyliax.de`. Two A records point to Caddy at `10.1.23.184`:
 
-| Component | Spec |
-|---|---|
-| CPU | Intel Core i5-12600K |
-| iGPU | UHD 770 (32 EU) — ✅ passed through to `storage-node` for Jellyfin |
-| RAM | 48 GB (32 GB + 16 GB) |
-| Storage | NVMe SSD (Proxmox and VM disks), SATA SSD (Garage data, passed through to `agent-tools-node`); HDDs: 6 TB, 2 TB, 1 TB (9 TB total, passed through to `storage-node`) |
+- The public record at Porkbun. All clients on the LAN and on Tailscale can use it.
+- The local record in Unifi. It is optional and gives faster answers on the LAN.
 
-The NAS box: a standalone Proxmox host that holds the HDDs and runs the storage, media and compute-heavy VMs. The NAS shares themselves are 🔲 planned on the [`storage-node`](#storage-node-nixos-vm) VM, which already has the 6 TB, 2 TB and 1 TB disks. Not clustered with `phil` — see [proxmox-setup.md](proxmox-setup.md#multi-host-management).
+The public record contains a private address on purpose. Clients that are not on the LAN or Tailscale cannot connect to it.
 
-### GPU Worker (Physical Node)
+### Tailscale
 
-| Component | Spec |
-|---|---|
-| CPU | Desktop-class (TBD) |
-| GPU | Nvidia RTX 5060 Ti 16 GB |
-| OS | NixOS (managed via Comin) |
+`infra-node` is the Tailscale subnet router. The NixOS configuration sets IP forwarding and the Tailscale service. After the first deployment, advertise the subnet:
 
-A dedicated physical node for AI inference. Not always online — powers on when needed. See [gpu-worker.md](gpu-worker.md) for the full provisioning guide.
-
-### Intel NUC (`nuc`, Physical Node)
-
-| Component | Spec |
-|---|---|
-| CPU | Intel Core i3-8109U |
-| iGPU | Iris Plus 655 |
-| RAM | 16 GB |
-| OS | NixOS (managed via Comin) |
-| Network | Ethernet only (`10.1.23.5`). Wi-Fi was dropped: it lost the connection under USB 3 interference (webcam, USB-C monitor) and broke routing while Ethernet was up in the same subnet |
-
-Bare-metal NixOS node for development, with Claude Code (from its own `nixpkgs-claude` input, see [deployment.md](deployment.md#claude-code-version)) and git installed (🔲 planned: Antigravity Remote Control). A webcam and an ESP32 hang off it by USB; `stefan` is in the `video` and `dialout` groups to use them without sudo, and their tools come from `nix-shell` when needed. ✅ Running, managed via Comin. See [deployment.md](deployment.md#provisioning-the-nuc).
-
-## Networking
-
-| Concern | Solution |
-|---|---|
-| DHCP / DNS | Unifi networking system |
-| IoT Isolation | Dedicated VLAN for IoT devices |
-| Remote Access | Tailscale (MagicDNS for device name resolution) |
-| Public Exposure | **None** — nothing is forwarded from the WAN router |
-| SSL Certificates | Caddy with automatic ACME via Porkbun DNS challenge |
-
-### DNS Configuration
-
-All services are accessed via `*.home.stefancyliax.de` subdomains. DNS is configured at two levels:
-
-| Level | Record | Target | Purpose |
-|---|---|---|---|
-| **Porkbun (Public DNS)** | `*.home.stefancyliax.de` → A record | `10.1.23.184` | Ensures all clients (LAN, Tailscale, any DNS resolver) resolve to the infra-node |
-| **Unifi (Local DNS)** | `*.home.stefancyliax.de` → A record | `10.1.23.184` | Local override (optional, but provides faster resolution on LAN) |
-
-> [!NOTE]
-> The public A record points to a private RFC 1918 IP. This is intentional — the address is only reachable on the LAN or via Tailscale. External users get a valid DNS response but cannot connect.
-
-### SSL / TLS
-
-Caddy runs on the `infra-node` and automatically provisions wildcard TLS certificates for `*.home.stefancyliax.de` using the Porkbun DNS-01 ACME challenge. All service subdomains get trusted HTTPS without manual certificate management.
-
-### Tailscale Configuration
-
-The `infra-node` acts as a Tailscale Subnet Router, allowing remote devices to access internal subnets without opening WAN ports.
-
-**Manual Setup Steps:**
-1. **NixOS Configuration:** IP forwarding and `services.tailscale.enable = true` are defined declaratively in the `infra-node` flake.
-2. **Apply Configuration:** Commit and push so Comin deploys the configuration onto the node.
-3. **Advertise Routes:** SSH into the `infra-node` and run:
+1. On `infra-node`, run this command:
    ```bash
    sudo tailscale up --advertise-routes=10.1.23.0/24
    ```
-4. **Approve in Dashboard:** Go to the Tailscale admin console, locate `infra-node`, select "Edit route settings", and toggle the subnet routes switch to "on".
+2. In the Tailscale admin console, open the route settings of `infra-node`.
+3. Set the subnet route to on.
 
-Remote clients with Tailscale can then access all `*.home.stefancyliax.de` services — DNS resolves to `10.1.23.184` (via the public A record), and traffic reaches the infra-node through the Tailscale subnet route.
+## Guests
 
-## Virtual Machine Landscape
+All guests are VMs. All of them operate, but some planned functions are not installed.
 
-Guests are spread over two standalone Proxmox hosts. Each VM is isolated to separate concerns.
-
-| Guest | Host | Type | Status |
+| Guest | Host | Address | Function |
 |---|---|---|---|
-| `infra-node` | `phil` | NixOS VM | ✅ Running |
-| `services-node` | `phil` | NixOS VM | ✅ Running |
-| HAOS | `phil` | Appliance VM | ✅ Running |
-| `frigate-node` | `phil` | NixOS VM (🔲 planned: Iris Xe + dedicated SSD passthrough) | ✅ Running |
-| Proxmox Datacenter Manager | `phil` | Appliance VM | ✅ Running |
-| `work-tools-node` | `phil` | NixOS VM | ✅ Running |
-| `storage-node` | `vault` | NixOS VM with the UHD 770 and the 6 TB, 2 TB and 1 TB HDDs passed through | ✅ Running |
-| `runner-node` | `vault` | NixOS VM | ✅ Running |
-| `agent-node` | `vault` | NixOS VM | ✅ Running — supersedes retired `hermes-node` |
-| `agent-tools-node` | `vault` | NixOS VM | ✅ Running |
+| [`infra-node`](#infra-node) | `phil` | `10.1.23.184` | Ingress, SSO, monitoring, deployment |
+| [`services-node`](#services-node) | `phil` | `10.1.23.224` | User applications |
+| [`work-tools-node`](#work-tools-node) | `phil` | `10.1.23.47` | Tools for work |
+| [`frigate-node`](#frigate-node) | `phil` | `10.1.23.122` | 🔲 Frigate |
+| HAOS | `phil` | `10.1.23.162` | [Home Assistant](home-assistant.md) |
+| Proxmox Datacenter Manager | `phil` | `10.1.23.115` | [One view of the two hosts](proxmox-setup.md#hosts) |
+| [`storage-node`](#storage-node) | `vault` | `10.1.23.65` | Files, media, scanner |
+| [`agent-tools-node`](#agent-tools-node) | `vault` | `10.1.23.12` | Services for the agents |
+| [`agent-node`](#agent-node) | `vault` | `10.1.23.34` | AI agents |
+| [`runner-node`](#runner-node) | `vault` | `10.1.23.16` | GitHub Actions runner |
 
-### Workload Placement
+HAOS and Proxmox Datacenter Manager are appliances. The other guests are NixOS VMs that Comin updates.
 
-**Which host:**
+## Workload Placement
 
-- **`phil`** — control plane and light apps: ingress, SSO, monitoring, Home Assistant, the `services-stack`. Also Frigate, because its iGPU is the stronger one for OpenVINO detection and it sits next to HAOS, and `work-tools-node`, which keeps the work tooling apart from the private one on `vault`.
-- **`vault`** — anything that needs the HDDs, CPU for builds, or a device physically attached to it: NAS, Jellyfin, the scanner service, the GitHub runner, `agent-node`, and `agent-tools-node` with the services the agents rely on (Hindsight, Speaches, Garage and others).
+**Host:**
 
-`phil` has 32 GB of RAM. `vault` has 48 GB; about 10 GB of that stay unallocated, because `vault` is also the box for trying things out.
+- Put control functions and light applications on `phil`. Frigate also goes on `phil`, because its iGPU is better for detection.
+- Put a workload on `vault` if it must have the HDDs, much CPU time or a device that is connected to `vault`.
+- Keep approximately 10 GB of RAM on `vault` free for experiments.
 
-Each iGPU is passed through to exactly one VM, so Frigate (`phil`) and Jellyfin (`vault`) never compete for it.
+**Form:**
 
-**Which form:**
+| Form | Use |
+|---|---|
+| Docker Compose in a NixOS VM | The default for all software with a container image |
+| Native NixOS service | Software that uses the OS, the disks or the hardware directly. Examples: Samba, Garage, llama-swap |
+| Appliance VM | Software that has its own OS. Not in GitOps, thus use as few as possible |
+| Proxmox CT | Only if iGPU passthrough to a VM fails. Do not run Docker in a CT |
 
-| Form | Use for | Examples |
+## Nodes
+
+### `infra-node`
+
+This node has the basic services. They must continue to operate when the applications fail.
+
+| Service | Form |
+|---|---|
+| [Dockhand](https://github.com/nicotsx/dockhand) | NixOS OCI container, thus it does not depend on Docker Compose |
+| Tailscale subnet router | NixOS service |
+| Caddy, [Authelia](deployment.md#single-sign-on-sso), [Homepage](https://gethomepage.dev/) | `infra-stack` |
+| VictoriaMetrics, Grafana, Loki, ntfy | `infra-stack`. See [monitoring.md](monitoring.md) |
+
+Homepage is a static page of links. It does not use API widgets.
+
+### `services-node`
+
+This node has the user applications: Paperless, Grimmory and ZeroByte. It also has two Samba shares. See [services.md](services.md).
+
+### `runner-node`
+
+This node does the GitHub Actions jobs. It is a VM and not a CT, because it runs workflow code. See [deployment.md](deployment.md#self-hosted-runner).
+
+### `storage-node`
+
+The UHD 770 and the three HDDs are passed through to this node. Jellyfin must have the disks and the iGPU, thus storage and media are on the same VM.
+
+| Service | Form |
+|---|---|
+| [Jellyfin](https://jellyfin.org/) | `storage-stack`, with QuickSync. Its media is in `/mnt/backup/media` at this time |
+| [NextExplorer](https://github.com/nxzai/explorer) | `storage-stack`. Shows `/mnt/data` and the media |
+| [Scanner service](../storage-stack/scanner/README.md) | `storage-stack` |
+| 🔲 Samba and NFS shares | NixOS service |
+| 🔲 [BamBuddy](https://bambuddy.cool/index.html) | `storage-stack` |
+
+| Disk | Mount point | Filesystem | Content |
+|---|---|---|---|
+| 6 TB | `/mnt/data` | btrfs | Media and general shares |
+| 2 TB | `/mnt/backup` | btrfs | Local backup of important shares. Also the media library at this time |
+| 1 TB | `/mnt/scratch` | XFS | Temporary data |
+
+A scrub of the btrfs disks occurs each month. The btrfs checksums show which file is damaged, thus you can restore that file.
+
+### `agent-tools-node`
+
+This node has the services that the agents use. See [ai-agents.md](ai-agents.md).
+
+| Service | Form | Port |
 |---|---|---|
-| Docker Compose in a NixOS VM | Default for anything shipped as a container image. Deployed via Dockhand/Hawser. | Jellyfin, Frigate, BamBuddy, Hindsight, scanner service |
-| Native NixOS service in a NixOS VM | Things tied to the OS, the disks or the hardware. | Samba, Garage, GitHub runner, llama-swap |
-| Appliance VM | Software that ships its own OS. Not GitOps-managed, so kept to a minimum and documented manually. | HAOS, PDM |
-| Proxmox CT | Not used. Only a fallback if iGPU passthrough to a VM fails. | — |
+| [Hindsight](ai-agents.md#hindsight) | `agent-tools-stack` | 9999 (UI), 8888 (API) |
+| [Speaches](ai-agents.md#speaches) | `agent-tools-stack` | 8000 |
+| [Synapse](ai-agents.md#matrix-homeserver) | `agent-tools-stack` | 8008 |
+| [Executor](ai-agents.md#executor) | `agent-tools-stack` | 4400 |
+| [Agent Browser](ai-agents.md#agent-browser) | `agent-tools-stack` | 3010 (UI) |
+| [Garage](ai-agents.md#garage) | NixOS service (`modules/garage.nix`) | 3900 (S3), 3902 (web) |
+| 🔲 Pilot | `agent-tools-stack` | – |
 
-Docker is never run inside a CT.
+### `agent-node`
 
-### Node Details
+This node has the AI agents and the Obsidian vault. It has no desktop. See [ai-agents.md](ai-agents.md).
 
-#### Infrastructure Node (NixOS VM)
+### `work-tools-node`
 
-Hosts foundational services that must remain operational even if the application layer fails. It also acts as the **Tailscale Subnet Router** to provide secure remote access to the homelab.
+This node has a second [Hindsight](https://github.com/vectorize-io/hindsight) instance for work (`work-tools-stack`). It does not share data with the private instance on `vault`.
 
-| Service | Type | Status |
-|---|---|---|
-| [Dockhand](https://github.com/nicotsx/dockhand) | Native NixOS OCI container | ✅ Running |
-| [Homepage](https://gethomepage.dev/) | Docker Compose (`infra-stack`) | ✅ Running |
-| Tailscale Subnet Router | Native NixOS Service | ✅ Running |
-| [ntfy](https://ntfy.sh/) | Docker Compose (`infra-stack`) | ✅ Running |
-| VictoriaMetrics / Grafana / Loki | Docker Compose (`infra-stack`) | ✅ Running |
+- UI: `hindsight-work.home.stefancyliax.de` (behind Authelia)
+- API: `hindsight-work-api.home.stefancyliax.de`. Agents connect directly to `10.1.23.47:8888`.
+- The instance uses the models on `agent-tools-node`. It operates only when `vault` is on.
 
-Dockhand is deployed natively via NixOS modules (`virtualisation.oci-containers`) to ensure it stays operational independently of Docker Compose. It orchestrates application deployments across the cluster by receiving webhooks from the CI pipeline.
+### `frigate-node`
 
-#### Services Node (NixOS VM)
+The VM operates, but [Frigate](https://frigate.video/) is not installed. 🔲 Plan:
 
-Hosts user-facing application workloads via Docker Compose, orchestrated by Dockhand through the [Hawser](https://github.com/nicotsx/hawser) agent. See [services.md](services.md) for the full list. Also hosts local Samba network shares (`paperless-consume` and `grimmory-bookdrop`) discoverable via WSDD.
+- **iGPU:** Pass the Iris Xe through for video decoding and OpenVINO detection. Set memory ballooning to off.
+- **Storage:** Pass the 512 GB SanDisk SSD through for the recordings.
+- **Network:** Add a second NIC on the IoT VLAN for the cameras.
+- **Scope:** Use one or two cameras. Keep recordings of events and only a short continuous recording. Each 1 Mbit/s of continuous video uses approximately 11 GB each day.
 
-NextExplorer has moved to [`storage-node`](#storage-node-nixos-vm). The AI-supporting services (Speaches, Hindsight) already run on [`agent-tools-node`](#agent-tools-node-nixos-vm). Paperless, ZeroByte and Grimmory stay.
+## Decisions
 
-#### GitHub Runner (NixOS VM)
-
-Executes GitHub Actions pipelines. Evaluates pull requests and commits with `NixOS/check-nodes.sh` and triggers Dockhand webhooks for application deployments. See [deployment.md](deployment.md#cicd-pipeline).
-
-| Service | Type | Status |
-|---|---|---|
-| GitHub Actions Runner (`github-runner-homelab.service`) | Native NixOS Service | ✅ Running |
-
-The runner lives on `runner-node` on `vault`, declared in the flake (`services.github-runners` in `modules/github-runner.nix`) and managed by Comin like every other NixOS VM. It is a VM rather than a CT because it executes workflow code. `nixos-check.yml` triggers on `pull_request`; the repo requires approval for all outside contributors, so fork PRs cannot run on it unreviewed.
-
-#### Storage Node (NixOS VM)
-
-**Status:** ✅ Running on `vault`, with Jellyfin, NextExplorer and the scanner service. The UHD 770 (see [proxmox-setup.md](proxmox-setup.md#igpu-passthrough)) and the 6 TB, 2 TB and 1 TB HDDs are passed through. 🔲 Planned: the Samba/NFS shares and BamBuddy.
-
-Managed NixOS rather than Unraid: with a 6 TB + 2 TB + 1 TB set, any parity scheme (Unraid or SnapRAID) needs the 6 TB disk as parity and leaves only 3 TB usable, so Unraid's mixed-size array brings no benefit here.
-
-| Service | Type |
+| Decision | Reason |
 |---|---|
-| Samba / NFS shares | Native NixOS service |
-| [Jellyfin](https://jellyfin.org/) | Docker Compose (`storage-stack`), QuickSync via the passed-through UHD 770. Reads `/mnt/backup/media` on the 2 TB disk for now |
-| [NextExplorer](https://github.com/nxzai/explorer) | Docker Compose (`storage-stack`), ✅ moved. Serves `/mnt/data` on the 6 TB disk |
-| [BamBuddy](https://bambuddy.cool/index.html) | Docker Compose (`storage-stack`) |
-| Scanner service (HP ScanJet Pro 2600 f1) | Docker Compose (`storage-stack`), built from `storage-stack/scanner`. The scanner stands next to `vault` and is passed through by USB; scans are written to the `paperless-consume` share on `services-node`, mounted at `/mnt/paperless-consume` |
-
-Disk roles (no parity; important shares are backed up instead, media is re-acquirable). All three HDDs are passed through by-id to `storage-node`. Garage lives on `agent-tools-node` and has its own SSD there, so the 1 TB disk is plain scratch:
-
-| Disk | Role | Filesystem |
-|---|---|---|
-| 6 TB | Bulk storage: media and general shares, at `/mnt/data` (monthly scrub) | btrfs |
-| 1 TB | Scratch, at `/mnt/scratch` | XFS |
-| 2 TB | Local backup copy of the important shares, at `/mnt/backup` (monthly scrub). For now also holds the media library (`/mnt/backup/media`) | btrfs |
-
-btrfs is used where there is no second copy on the same disk set: its checksums reveal which file went bad so it can be restored. XFS is what Garage recommends for its data directory, since Garage checksums its own data; the Garage SSD on `agent-tools-node` uses it too.
-
-Storage and Jellyfin share one VM because Jellyfin needs both the disks and the iGPU — this avoids NFS/virtiofs hops between VMs.
-
-#### Agent Tools Node (`agent-tools-node`, NixOS VM)
-
-**Status:** ✅ Running on `vault`, with the Compose services below (including the [Executor](https://executor.sh/) MCP gateway for the agents), Garage and artifact hosting. 🔲 Planned: pilot.
-
-The services the AI agents and workflows rely on, kept apart from the general apps on `services-node` and from the agents themselves on `agent-node`.
-
-| Service | Type |
-|---|---|
-| [Hindsight](https://github.com/vectorize-io/hindsight) | Docker Compose (`agent-tools-stack`), ✅ moved |
-| [Speaches (STT)](https://github.com/speaches-ai/speaches) | Docker Compose (`agent-tools-stack`). OpenAI-compatible STT API at `10.1.23.12:8000` for the agents, Whisper `deepdml/faster-whisper-large-v3-turbo-ct2` (int8, German and English, kept loaded; ~9 s per short message, ~2 GB RAM). The model sits in the `speaches_hf_cache` volume; on a fresh volume download it once with `curl -X POST http://10.1.23.12:8000/v1/models/deepdml/faster-whisper-large-v3-turbo-ct2` (the `latest-cpu` image has no preload option). Replaced Parakeet, whose int8 model returned empty text for short German voice messages |
-| [Garage](https://garagehq.deuxfleurs.fr/) S3 (~100 GB, dev use) | Native NixOS service (`services.garage`, `modules/garage.nix`). Data on the SATA SSD passed through from `vault` (XFS, `/mnt/garage`), metadata on the VM disk |
-| Artifact hosting (Claude/Gemini HTML artifacts) | One Garage website bucket behind one Caddy route on `infra-node`; each artifact is a path, published by an S3 upload. No authentication |
-| [Synapse](https://github.com/element-hq/synapse) (Matrix homeserver) | Docker Compose (`agent-tools-stack`), `synapse` + `synapse-db` (Postgres), ✅ running. Chat with Hermes and Antigravity (`agy`) from Element on the phone and laptop. See [Matrix homeserver](#matrix-homeserver) |
-| [Executor](https://executor.sh/) (MCP gateway) | Docker Compose (`agent-tools-stack`), ✅ running. One MCP endpoint for the agents in front of the connected accounts and local services, at `https://executor.home.stefancyliax.de/org/<org>/mcp` (port 4400, own login, no Authelia, since the agents send a bearer token). Pinned beta image; all state, including the generated `encryption.key`, in the `executor_data` volume. `EXECUTOR_APPS_ALLOW_PRIVATE_FETCH=true` lets app code reach the LAN and Tailscale, for every app in the instance, so only self-written or reviewed apps get installed. Hosts `s3-publish` (Garage artifacts), `agent-browser` (Playwright MCP), `homelab-logs` (read-only Loki client for `http://10.1.23.184:3100` with 7-day rolling baseline and per-source pattern novelty detection; source tracked in `agent-tools-stack/executor-apps/homelab-logs/`), `home-assistant` (Home Assistant native MCP Server at `https://homeassistant.home.stefancyliax.de/api/mcp` with a shared app-level Long-Lived Access Token; source tracked in `agent-tools-stack/executor-apps/home-assistant/`), and `grimmory` (read-only book search and EPUB chapter reading over Grimmory's OPDS catalog at `https://grimmory.home.stefancyliax.de/api/v1/opds` with a shared app-level OPDS user, separate from the Authelia login; source tracked in `agent-tools-stack/executor-apps/grimmory/`) |
-| Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`), `chromium` + `playwright-mcp`. Shared headed Chromium with persistent profile (`chromium_config`), reached by the agents solely through Executor's `agent-browser` app (no CDP/MCP ports exposed on the LAN). See [Agent Browser](#agent-browser) |
-| pilot | To be defined |
-| Embedding Service (`google/embeddinggemma-2`) | Docker Compose (`agent-tools-stack`), `hindsight-embeddings`: llama.cpp sidecar at `10.1.23.12:8082`, used by both Hindsight instances |
-| Extraction SLM (Gemma 4 E2B) | Docker Compose (`agent-tools-stack`), `hindsight-llm`: llama.cpp sidecar on CPU at `10.1.23.12:8081` (32k context, Flash Attention, Q8_0 KV cache, 512-token thinking budget). Serves retain and consolidation for the private Hindsight and all LLM calls of the work instance |
-
-**Garage** is a single node without redundancy and without backup (dev data). The service, its disk and its RPC secret are declared in `modules/garage.nix`; layout, buckets and keys live in Garage's own metadata and are set by hand on the node:
-
-| | |
-|---|---|
-| S3 API | `https://s3.home.stefancyliax.de` → port 3900, region `garage`, path-style |
-| Website endpoint | `https://artifacts.home.stefancyliax.de` → port 3902; the host name selects the bucket (`artifacts`) |
-| Bucket | `artifacts`, website access on. A file uploaded as `demo/index.html` is served at `https://artifacts.home.stefancyliax.de/demo/` |
-| Keys | One read/write key per machine: `agent-node`, `desktop` |
-
-```bash
-sudo garage status                                            # node ID and health
-sudo garage layout assign -z dc1 -c 230G <node-id>            # once, after the first start
-sudo garage layout apply --version 1                          # the number is the layout revision: current + 1
-sudo garage bucket create artifacts && sudo garage bucket website --allow artifacts
-sudo garage key create <machine> && sudo garage bucket allow --read --write artifacts --key <machine>
-sudo garage key info <machine> --show-secret                  # show a key's secret again
-```
-
-The `garage` package follows nixpkgs, so minor updates arrive with a `flake.lock` bump. A new major version is a deliberate change of `pkgs.garage_2` in the module and needs the upstream migration notes.
-
-##### Matrix homeserver
-
-A private Synapse for talking to Hermes and Antigravity (`agy`) in threads, with voice messages and media. `server_name` is `matrix.home.stefancyliax.de` (permanent; IDs look like `@stefan:matrix.home.stefancyliax.de`).
-
-| Part | Notes |
-|---|---|
-| Access | Clients (Element, Element X) over LAN/Tailscale through the Caddy route `matrix.home.stefancyliax.de` → `10.1.23.12:8008`. Hermes and `agy-matrix-bridge` on `agent-node` connect directly to `http://10.1.23.12:8008`, so they keep running while `phil` is down |
-| Lockdown | No federation (`federation_domain_whitelist: []`, client listener only), no registration; accounts are created with `register_new_matrix_user`. `user_directory.search_all_users: true` so local bot accounts show up in Element search. Rooms with Hermes and `@agy` stay unencrypted |
-| Config | Public part inline in `agent-tools-stack/docker-compose.yml` (the `synapse_homeserver` config, mounted as `/config/homeserver.yaml`); Hawser deploys only the compose file, so stacks on remote nodes can't bind-mount files from the repo. `/data/secrets.yaml` in the `synapse_data` volume holds the `database:` block and `registration_shared_secret`, loaded as a second config file. Postgres password: `SYNAPSE_DB_PASSWORD` in the Dockhand stack env |
-| Push | ntfy on `infra-node` is the Matrix push gateway (UnifiedPush): the ntfy app on Android registers `https://ntfy.home.stefancyliax.de/_matrix/push/v1/notify`, and Element hands it to Synapse. `ip_range_whitelist` allows `10.1.23.184`, since Synapse blocks private addresses by default |
-| Voice | Hermes and `agy-matrix-bridge` transcribe Element voice messages via Speaches (`http://10.1.23.12:8000/v1`, model `deepdml/faster-whisper-large-v3-turbo-ct2`, no key needed for a private IP). For Hermes, set `stt.provider: openai`, `stt.openai.base_url` and `stt.openai.model` in `~/.hermes/config.yaml` |
-
-One-time setup on `agent-tools-node`, before the first start (the image runs as UID 991):
-
-```bash
-# 1. secrets.yaml into the volume. The password must equal SYNAPSE_DB_PASSWORD in Dockhand
-#    (no " or \ in it); read -s keeps it out of the history.
-read -rsp "SYNAPSE_DB_PASSWORD: " DBPW; echo
-REGSECRET=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 64)
-cat <<EOF | docker run --rm -i -v agent-tools-stack_synapse_data:/data alpine sh -c 'cat > /data/secrets.yaml && chmod 600 /data/secrets.yaml'
-database:
-  name: psycopg2
-  args:
-    user: synapse
-    password: "$DBPW"
-    dbname: synapse
-    host: synapse-db
-    cp_min: 5
-    cp_max: 10
-registration_shared_secret: "$REGSECRET"
-EOF
-# 2. signing key, then (re)start the stack in Dockhand
-docker run --rm -v agent-tools-stack_synapse_data:/data --entrypoint generate_signing_key \
-  ghcr.io/element-hq/synapse:latest -o /data/matrix.home.stefancyliax.de.signing.key
-docker run --rm -v agent-tools-stack_synapse_data:/data alpine chown -R 991:991 /data
-# 3. accounts
-docker exec -it synapse register_new_matrix_user -c /data/secrets.yaml -u stefan --admin http://localhost:8008
-docker exec -it synapse register_new_matrix_user -c /data/secrets.yaml -u hermes --no-admin http://localhost:8008
-docker exec -it synapse register_new_matrix_user -c /data/secrets.yaml -u agy --no-admin http://localhost:8008
-```
-
-The volume name depends on the Compose project name Dockhand uses; check it with `docker volume ls`. Check push with `https://ntfy.home.stefancyliax.de/_matrix/push/v1/notify`, which should answer `{"unifiedpush":{"gateway":"matrix"}}`.
-
-##### Agent Browser
-
-A shared **headed** Chromium instance for Antigravity (`agy`) and Hermes (once set up), so `agent-node` stays headless while avoiding headless-browser blocks.
-
-| Part | Notes |
-|---|---|
-| Human UI | Selkies web UI on `10.1.23.12:3010`, exposed behind Caddy + Authelia at `https://browser.home.stefancyliax.de`. Open it to log in once, complete 2FA/verification, or watch an agent live |
-| Persistent profile | Stored in the `chromium_config` volume at `/config/chrome-profile` (`--user-data-dir` is required since Chromium 136+, otherwise `--remote-debugging-port` is ignored). Fixed `hostname: chromium` keeps Chromium's `SingletonLock` tied to a stable hostname so container recreates unlock the profile automatically. Cookies and logins persist across restarts |
-| CDP & Playwright MCP (internal only) | Chromium's CDP (`127.0.0.1:9222`) and `playwright-mcp` (`:8931`) are **not** published on the LAN. `playwright-mcp` (`mcr.microsoft.com/playwright/mcp`) shares `chromium`'s network namespace, attaches to `http://127.0.0.1:9222` with `--shared-browser-context`, and serves Streamable HTTP only on the internal `agent-tools-stack` Docker network (`http://chromium:8931/mcp`) |
-| Agent access (via Executor) | Executor wraps `http://chromium:8931/mcp` as its `agent-browser` app, so Antigravity (`agy`) and Hermes authenticate through Executor (with tool call logging) rather than hitting an unauthenticated browser port on the LAN |
-
-#### Work Tools Node (`work-tools-node`, NixOS VM)
-
-**Status:** ✅ Running on `phil`.
-
-Tooling for work, on its own VM and its own host so that it shares neither data nor a memory store with the private setup on `vault`.
-
-| Service | Type |
-|---|---|
-| [Hindsight](https://github.com/vectorize-io/hindsight) (work instance) | Docker Compose (`work-tools-stack`). UI at `hindsight-work.home.stefancyliax.de` (Authelia), API at `hindsight-work-api.home.stefancyliax.de`. Uses the embedding service and the extraction SLM on `agent-tools-node` (`vault`), so it only works while `vault` is up; agents reach the API directly at `10.1.23.47:8888` |
-
-#### Frigate Node (NixOS VM)
-
-**Status:** ✅ Running on `phil` as a bare VM. 🔲 Planned: the passthrough and Frigate itself, as described below.
-
-Runs [Frigate](https://frigate.video/) as its own Docker Compose stack (`frigate-stack`) via Hawser.
-
-- **iGPU:** Iris Xe passed through for hardware decoding and OpenVINO detection.
-- **Storage:** dedicated 512 GB SanDisk Ultra 3D passed through for recordings and the database, so NVR writes don't touch the other VMs' disks. It is already installed in `phil`.
-- **Network:** second NIC on the IoT VLAN to reach the cameras, like HAOS.
-- **Scope:** 1–2 cameras. Retention is motion/event-based with only a short continuous window, since every 1 Mbit/s of camera bitrate recorded around the clock costs about 11 GB per day.
-
-**Why a dedicated VM instead of `services-node`:** that VM is SeaBIOS, GPU passthrough is better trodden on OVMF, and passthrough problems stay isolated from the other apps.
-
-**Why a VM instead of a CT:** a CT would share the iGPU with the host instead of taking it whole, but nothing else on `phil` needs it. Frigate ships as a Docker image, its docs recommend a VM on Proxmox and do not officially support LXC, and a VM keeps it in the NixOS/Hawser GitOps flow. A CT with `/dev/dri` remains the fallback if passthrough fails. Memory ballooning must be disabled on the VM.
-
-#### Agent Node (NixOS VM)
-
-**Status:** ✅ Running on `vault`, with Antigravity (connected to Hindsight and the shared browser), the Matrix bridge, the GitHub issue worker, the weekly NixOS flake updater, Obsidian Sync and the knowledge base timers. 🔲 Planned: Hermes (not set up yet) and the Obsidian tag watcher. Claude Code will not be used on this node.
-
-Home of the AI agents and the knowledge base; superseded the retired `hermes-node`. Nobody works on the node in a shell. The two agents, Antigravity and Hermes (🔲 not set up yet), run all the time and are reached from the phone or the laptop:
-
-| Agent | Reached through |
-|---|---|
-| Antigravity (`agy`) | Antigravity Remote Control, Matrix (`agy-matrix-bridge`, room-routed skills/projects with voice/text/image/file support), and GitHub issue-to-PR automation (`agy-github-worker`) |
-| Hermes | Its messaging gateway: Matrix, on the private [Synapse](#matrix-homeserver) on `agent-tools-node` (threads, voice messages) |
-
-Both run as one shared user, `kay`, so they work on the same repo checkouts and the same Obsidian vault. `stefan` stays the admin account; `kay` has neither sudo nor Docker, and holds only the credentials the agents need.
-
-| Component | Notes |
-|---|---|
-| `kay` | Normal user with its own private group (no other members), lingering so its processes run without a login |
-| Hermes | 🔲 Not in the NixOS config: installed upstream as `kay` (`scripts/install.sh`, into `/home/kay/.hermes`) and self-managing. The Nix package seals its Python venv, so plugins with their own Python dependencies (e.g. the Hindsight memory provider) could not be installed with `hermes plugins install`; the upstream install keeps that and `hermes update` working. Its uv-managed Python runs through nix-ld (`modules/hermes.nix`). The gateway runs as `kay`'s systemd user service (`hermes gateway install`), kept alive by linger. LLM provider: Nous Portal (`hermes auth add nous` once). Matrix login (`MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token, `MATRIX_ALLOWED_USERS`) goes into `~/.hermes/.env` |
-| Antigravity (`agy`) | ✅ Not in the NixOS config: installed upstream as `kay` (`curl -fsSL https://antigravity.google/cli/install.sh \| bash`, into `/home/kay/.local/bin/agy`) so its built-in background auto-updater keeps it current without waiting on `nixpkgs-claude`. Runs through `nix-ld` (`modules/hermes.nix`), with `environment.localBinInPath = true`. Always-on Remote Control registered as `kay`'s systemd user service (`agy remote-control start --name agent-node`), kept alive by linger |
-| Matrix bridge (`agy-matrix-bridge`) | ✅ Native NixOS service (`modules/agy-matrix-bridge.nix`, `bridge.py`), running as `kay`. Connects directly to Synapse (`http://10.1.23.12:8008`) as `@agy:matrix.home.stefancyliax.de` (allowlisted to `@stefan:matrix.home.stefancyliax.de` in unencrypted rooms). Routes messages strictly by Matrix Room ID via `rooms` in `modules/agy-matrix-bridge.nix` (generated as `ROUTES_FILE`), with per-room `project`, `workingDir`, `addDirs`, `readOnlyDirs` (kernel-enforced read-only bind-mounts via `bwrap`), `model`, `timeout`, `skill`, `prompt`, and `attachmentPrompt` overrides (default model `gemini-helium-medium`; configured for `Knowledgebase Input` → `capture-to-knowledgebase`, `Ask` → read-only Q&A across `/home/kay/knowledgebase` and `/home/kay/workspace` via `bwrap` with `gemini-helium-medium`, `Kleinanzeigen` → `kleinanzeigen` in `/home/kay/workspace/Kleinanzeigen`, `Homelab` → `homelab-idea-to-issue` in `/home/kay/workspace/homelab` with `gemini-4-neon-high`, read-only on the repo, creating/updating English GitHub issues directly with repo context and an `Entropy` 0–10 score updated on every ticket edit, `Homelab Logs` → `homelab-log-review` in `/home/kay/workspace/homelab` with `gemini-4-neon-medium`, read-only on the repo, querying Loki via Executor's `homelab-logs` tools and managing local mutes/90-day baseline via `homelab-log-baseline`, and `Food Tracker` → `food-logging` with `gemini-helium-medium`: meals, drinks and symptoms go into one Markdown table per month under `70 Food Log/` in the vault, written only by the skill's `food_log.py`). Messages in unconfigured rooms are ignored; on invite to a new room, `@agy` joins and posts the room's internal ID once so it can be added to the config. Transcribes voice messages via Speaches (`http://10.1.23.12:8000/v1`), downloads images and files to `/home/kay/.local/state/agy-matrix-bridge/media` (passed via `--add-dir` and pruned after 24 h), and dispatches sequentially to `agy -p --output-format json`. Thread and direct replies resume the corresponding `agy` session via `--conversation <id>` (including scheduled reports seeded via `external_threads/`). Markdown output across all `@agy` Matrix senders (`agy-matrix-bridge`, `homelab-log-review`, `agy-github-worker`, `nixos-flake-updater`) is converted into strict Matrix-spec `org.matrix.custom.html` by the shared `modules/lib/matrix_format.py` (`modules/lib/matrix-format.nix`, using `markdown-it-py` + `nh3`), keeping readable Markdown in plain-text `body`, preserving voice-transcript blockquotes, avoiding spurious `.md` auto-linking, and rewriting `/home/kay/knowledgebase/...` file paths (outside fenced code blocks and inline commands) into clickable HTTPS links targeting the Caddy Obsidian URI opener (`https://obsidian.home.stefancyliax.de/open?vault=Knowledgebase&file=...`, static page in `infra-stack/caddy/obsidian/index.html`) so Matrix/Element clients on macOS and Android can open synced notes and attachments directly in Obsidian. Token from Agenix (`secrets/agy-matrix-token.age`); service stays skipped via `ConditionPathExists` until the secret is created; failures alert `ntfy` (`homelab-alerts`) |
-| GitHub issue worker (`agy-github-worker`) | ✅ Native NixOS service (`modules/agy-github-worker.nix`, `worker.py`), running as `kay` (guarded via `ConditionPathExists` on `/home/kay/.config/gh/hosts.yml`, `/home/kay/workspace/homelab/.git`, and `/run/agenix/agy-matrix-token`). Polls `stefancyliax/homelab` via the GitHub REST API (ETag-cached, no public ingress) for issues assigned to `bot-stefancyliax`, labeled `agy`, or `@bot-stefancyliax` mentions strictly from `stefancyliax` (allowlisted for loop prevention and defense-in-depth). Works in isolated Git worktrees under `/home/kay/.local/state/agy-github-worker/worktrees/` branched from `origin/main` (keeping `/home/kay/workspace/homelab` clean), runs `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-issue-to-pr/`, validates NixOS edits with `./NixOS/check-nodes.sh`, and opens a Ready-for-Review PR (`Closes #<n>`) scored with `Entropy: 0/10` (by definition `0` once implemented, also updated on the issue; recalculated on every ticket update) and `Risk` (0–10, merge/breakage risk on `main`) — or posts clarifying questions directly in the issue/PR thread when requirements are ambiguous. Follow-up `@bot-stefancyliax` mentions by `stefancyliax` on the PR (issue or inline review comments) resume the same `agy` session in the same worktree. Status updates, clarifying-question pings, and errors are posted to the `Homelab` Matrix room via the Matrix `@agy` bot (not `ntfy`), with logs in `journald` → Loki. Worktrees and local branches are cleaned up automatically once the PR is merged or closed. Independent of the `Pilot` evaluation on `agent-tools-node` |
-| Weekly NixOS flake updater (`nixos-flake-updater`) | ✅ Native NixOS service + timer (`modules/nixos-flake-updater.nix`, `updater.py`), running as `kay` every Sunday at 08:00 `Europe/Berlin` (same `ConditionPathExists` guards as `agy-github-worker`). Updates all `NixOS/flake.lock` inputs inside a temporary detached worktree (removed after push so `agy-github-worker` can handle follow-ups on the PR without branch conflicts), runs `./NixOS/check-nodes.sh` and per-node `nix eval` before/after version and `config.warnings` snapshots, invokes `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-flake-update/` for homelab-specific breaking-change analysis and a `1–10` Risk score, opens/updates a rolling PR on `chore/flake-update` (still opening PRs flagged Risk `9–10` when evaluation fails), posts a concise German summary to the `Homelab` Matrix room via `@agy`, and alerts `ntfy` (`homelab-alerts`) on unexpected runtime failures. Retires `.github/workflows/update-runner.yml` |
-| Repos & workspaces | Checked out under `/home/kay/workspace` (`Kleinanzeigen`, ✅ `homelab`); shared by `agy` and Hermes. A `workspace-repo-sync` timer fetches `origin` every 15 min and fast-forwards all clean Git repositories under `/home/kay/workspace/*` on their default branch (`origin/HEAD`, falling back to `main`/`master`). Dedicated GitHub machine-user bot account `bot-stefancyliax` (Write collaborator on the private `stefancyliax/homelab` repo) with a Classic PAT (`repo` scope, no `workflow` scope; scoped to `homelab` via the bot's collaborator membership, since Fine-Grained PATs cannot target another personal user's repo) deployed via Agenix (`secrets/kay-gh-hosts.age` → `/home/kay/.config/gh/hosts.yml`, top-level `oauth_token` format for `gh` CLI), paired with a GitHub `main` ruleset (PR required, no force-push, `check` status check; `Repository admin` bypass `Always`) |
-| Obsidian vault | Kept current via Obsidian Sync with the official headless client (replaced the Syncthing copy on the retired `hermes-node`). `obsidian-headless` (`ob` CLI) from `nixpkgs-claude`; the `obsidian-sync` service runs `ob sync --continuous` as `kay` on `/home/kay/knowledgebase` (vault "Knowledgebase", both ways, no app settings, `--file-types image,audio,video,pdf,unsupported` so `_Meta/Scripts/*.py` and other non-media attachments sync too). Because Obsidian Sync ignores dotfolders, vault skills live in `_Meta/Skills/` and `systemd.tmpfiles.rules` symlinks `/home/kay/knowledgebase/.agents/skills` → `../_Meta/Skills` |
-| Obsidian tag watcher (`kb-tag-watcher`) | 🔲 Planned: native NixOS service (`modules/kb-tag-watcher.nix`), running as `kay` after `obsidian-sync.service`. Watches `/home/kay/knowledgebase` via `inotify` for `#agy` triggers synced from any device (laptop, phone, tablet) and dispatches sequentially to `agy --project Knowledgebase -p` (same pattern as `agy-matrix-bridge`). Uses a debounce window, local state tracking in `/home/kay/.local/state/` (writing back to the note only once on completion to avoid Obsidian Sync edit conflicts), loop protection, and path/code-fence exclusions (`.obsidian/`, `.agents/`, `_Meta/Templates/`, `_Meta/Skills/`, `attachments/`). Logs to `journald` → Loki and alerts `ntfy` (`homelab-alerts`) on failure. Trigger syntax, result format, debounce duration, completion notifications, and model-override tags are tracked as open design points in the [README](../README.md) |
-| Memory | Hindsight on [`agent-tools-node`](#agent-tools-node-nixos-vm). ✅ Antigravity connected. 🔲 Hermes, through its Hindsight memory plugin |
-| Browser | ✅ Shared headed Chromium on [`agent-tools-node`](#agent-browser), reached by the agents (Hermes once it is set up) through Executor's `agent-browser` app (no unauthenticated CDP/MCP ports on the LAN), with human takeover at `https://browser.home.stefancyliax.de` |
-| Automatic maintenance flows | Scheduled agent runs: systemd timers calling `agy -p` (`gemini-helium-medium`) as `kay` in `/home/kay/knowledgebase` (`kb-triage-daily-notes` daily 02:00 — creates unenriched `00 Inbox/` stubs only with `enriched: false` and runs `_Meta/Scripts/sanitize_inbox.py`, enforced via both prompt hardening and the deterministic post-triage wrapper `nodes/agent-node/kb_triage_guard.py` that snapshots `00 Inbox/` before `agy -p` and resets any premature `enriched: true` → `enriched: false` on newly created `.md` files with a journald warning; `kb-enrich-my-inbox` daily 03:00 — separate timer running `inbox-enricher` / `product-enricher` + `_Meta/Scripts/download_image.py` + `cover` on unenriched `00 Inbox/` items; `kb-vault-health-check` Sun 06:00, `--project Knowledgebase`), `homelab-log-review` (daily 07:00 via `modules/homelab-log-review.nix` and `.agents/skills/homelab-log-review/`, read-only in `/home/kay/workspace/homelab`, `gemini-4-neon-medium`, querying Loki through Executor's `homelab-logs` app with 7-day pattern novelty detection + a 90-day rolling local baseline & quick-mute CLI `homelab-log-baseline` under `/home/kay/.local/state/homelab-log-review`, posting an English report or all-clear heartbeat to the `Homelab Logs` Matrix room with thread session handoff to `agy-matrix-bridge`), `nixos-flake-updater` (Sun 08:00 via `modules/nixos-flake-updater.nix` and `.agents/skills/homelab-flake-update/`, weekly `NixOS/flake.lock` update + breaking-change & `1–10` Risk PR on `chore/flake-update`), plus `kb-git-backup` (daily 04:00, mirrors `/home/kay/knowledgebase` into a dedicated Git clone under `/home/kay/.local/state/kb-git-backup/repo` excluding `.obsidian/`/`.gitignore`/`.agents/` and pushes `backup YYYY-MM-DD` to `stefancyliax/knowledgebase` using a write-scoped GitHub deploy key in `secrets/kb-backup-deploy-key.age`), with logs shipped via `journald` → Loki and failure alerts to `ntfy` (`homelab-alerts`), plus Hermes' own cron |
-| Artifact publishing | ✅ Garage write key from Agenix, linked as `/home/kay/.aws/credentials` (profile `garage`); the agents upload with the `publish-s3` skill. Other AWS profiles on this node have to go into the same secret |
-
-#### Proxmox Datacenter Manager (VM)
-
-**Status:** ✅ Running, VM on `phil`, reachable at `https://proxmox.home.stefancyliax.de`.
-
-Single pane of glass over `phil` and `vault` without clustering them. See [proxmox-setup.md](proxmox-setup.md#multi-host-management).
-
-#### HAOS (VM)
-
-Dedicated Home Assistant Operating System instance for smart home control. Attached to the IoT VLAN. See [home-assistant.md](home-assistant.md).
-
-#### ~~Hermes Node (NixOS VM)~~ — Retired
-
-> [!NOTE]
-> `hermes-node` has been retired and deleted. Its role is superseded by [`agent-node`](#agent-node-nixos-vm) on `vault` (using Obsidian Sync instead of Syncthing).
-
-#### ~~Ollama Node (NixOS VM)~~ — Deprecated
-
-> [!WARNING]
-> The Ollama Node has been deprecated. It proved too slow for practical LLM inference. All OCR and tagging tasks have been migrated to the GPU Worker's llama-swap backend.
-
-#### GPU Worker AI Backend
-
-The GPU Worker runs [llama-swap](https://github.com/mostlygeek/llama-swap) as a native NixOS service with CUDA-accelerated `llama-cpp`. It provides an OpenAI-compatible API on port 8080 and manages model hot-swapping on demand. See [gpu-worker.md](gpu-worker.md) for the full configuration.
-
-| Service | Type | Status |
-|---|---|---|
-| [llama-swap](https://github.com/mostlygeek/llama-swap) | Native NixOS service | ✅ Functional |
-
-## Deployment Strategy
-
-The environment follows a strict **GitOps** philosophy where this repository is the single source of truth:
-
-- **OS Level:** All NixOS configurations are pulled declaratively by nodes running the Comin GitOps agent on boot and periodically from the `main` branch.
-- **Application Level:** Docker Compose files are deployed via Dockhand/Hawser, triggered by GitHub Actions webhooks.
-
-See [deployment.md](deployment.md) for the full workflow.
+| Proxmox and Docker, not only NixOS | A pure NixOS design is cleaner. This design also gives practice with Proxmox and Docker |
+| No Proxmox cluster | A cluster of two nodes loses quorum when one node is off |
+| No Proxmox Backup Server | The repository can build each NixOS VM again. Only the data must have a backup |
+| NixOS on `storage-node`, not Unraid | Parity uses the 6 TB disk and leaves only 3 TB for data |
+| HDDs without parity | Important shares get a backup. Media can be downloaded again |
+| XFS for Garage | Garage makes its own checksums and recommends XFS |
+| Frigate in its own VM | Frigate does not officially support LXC. Passthrough problems do not affect other applications |
+| Agent browser on `agent-tools-node` | `agent-node` stays without a desktop. Many sites block headless browsers |
+| No Authelia for artifacts | Artifacts are open to the LAN and Tailscale on purpose |
+| ntfy on this network, not ntfy.sh | ntfy.sh permits only 250 messages each day |
+| ntfy, not Gotify | Gotify does not support UnifiedPush |
+| NextExplorer, not Nextcloud or Seafile | NextExplorer is sufficient for file access |
+| `gpu-worker` without a desktop | The node is only for AI inference |
+| Paperless-GPT, not Paperless-AI | Paperless-AI did not give sufficient benefit |
+| Whisper, not Parakeet, for speech-to-text | Parakeet gave empty text for short German messages |

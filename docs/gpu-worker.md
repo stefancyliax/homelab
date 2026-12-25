@@ -1,159 +1,67 @@
 # GPU Worker
 
-This document outlines the setup and provisioning of the dedicated AI worker node. This node is a physical machine (not a Proxmox VM) and is not always online to save power. It serves exclusively as an AI inference backend — no desktop environment is installed.
+`gpu-worker` is a physical NixOS node for AI inference. It has an Nvidia RTX 5060 Ti with 16 GB. It is off when it is not necessary. For its deployment, see [deployment.md](deployment.md).
 
-**Current status:** ✅ Functional.
+## Drivers
 
-## Hardware
+`nodes/gpu-worker/configuration.nix` contains the Nvidia driver and the container toolkit. The toolkit gives containers access to the GPU. This GPU must have `hardware.nvidia.open = true`. To do a test, run `nvidia-smi`.
 
-| Component | Spec |
-|---|---|
-| GPU | Nvidia RTX 5060 Ti 16 GB |
-| OS | NixOS |
-| Deployment | Comin (pull model — fetches config from Git on boot) |
+## llama-swap
 
-## Base Setup
+[llama-swap](https://github.com/mostlygeek/llama-swap) is a NixOS service. It starts and stops [llama.cpp](https://github.com/ggerganov/llama.cpp) models on demand. Its API is compatible with OpenAI.
 
-### Nvidia Drivers
+- The address is `http://100.90.253.20:8080`, on Tailscale only.
+- `modules/llama-swap.nix` contains the models, their aliases and their parameters.
+- A model stops after 300 seconds without a request.
+- The models in the group `paperless` do not stop each other.
 
-Proprietary Nvidia drivers are declared in `nodes/gpu-worker/configuration.nix`:
+Paperless-GPT and [Hindsight](ai-agents.md#hindsight) use this API.
 
-- `services.xserver.videoDrivers = [ "nvidia" ]`
-- `hardware.nvidia.open = true` (required for RTX 5060 Ti Blackwell/GB206 architecture)
-- `hardware.nvidia.modesetting.enable = true`
-- `hardware.graphics.enable = true` for GPU acceleration
-- Verify with `nvidia-smi` after deployment.
+### Models
 
-### Container Toolkit
+Each file is on Hugging Face. The model files are in `/var/lib/models/`.
 
-The Docker engine is configured with `nvidia-container-toolkit` passthrough (`hardware.nvidia-container-toolkit.enable = true`) so containerized AI workloads can access the GPU natively.
+| Model | Use | Repository | File → local name |
+|---|---|---|---|
+| `qwen3-vl-8b` | Text and images | `unsloth/Qwen3-VL-8B-Instruct-GGUF` | `Qwen3-VL-8B-Instruct-Q4_K_M.gguf` |
+| | | `Qwen/Qwen3-VL-8B-Instruct-GGUF` | `mmproj-Qwen3VL-8B-Instruct-F16.gguf` |
+| `qwen3.5-9b`, `qwen3.5-9b-hermes` | Chat. The second has a context of 120,000 tokens | `unsloth/Qwen3.5-9B-GGUF` | `Qwen3.5-9B-UD-Q4_K_XL.gguf` |
+| `qwen3.6-35b` | Hindsight. Must have 32 GB of system RAM | `unsloth/Qwen3.6-35B-A3B-GGUF` | `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` |
+| | | | `mmproj-BF16.gguf` → `mmproj-Qwen3.6-35B-A3B-BF16.gguf` |
+| `glm-ocr`, `glm-ocr-cpu` | OCR. The second uses only the CPU | `ggml-org/GLM-OCR-GGUF` | `GLM-OCR-f16.gguf` |
+| | | | `mmproj-GLM-OCR-Q8_0.gguf` |
+| `gemma4-e4b` | Fast tags for documents | `unsloth/gemma-4-E4B-it-GGUF` | `gemma-4-E4B-it-Q4_K_M.gguf` |
+| | | | `mmproj-F16.gguf` → `mmproj-gemma-4-E4B-F16.gguf` |
+| `gemma4-12b` | Text | `unsloth/gemma-4-12b-it-GGUF` | `gemma-4-12b-it-UD-Q4_K_XL.gguf` |
+| `gemma4-12b-qat` | Text and images | `unsloth/gemma-4-12B-it-qat-GGUF` | `gemma-4-12B-it-qat-UD-Q4_K_XL.gguf` |
+| | | | `mmproj-F16.gguf` → `mmproj-gemma-4-12B-it-qat-F16.gguf` |
+| `gemma4-26b-qat` | Text and images | `unsloth/gemma-4-26B-A4B-it-qat-GGUF` | `gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf` |
+| | | | `mmproj-F16.gguf` → `mmproj-gemma-4-26B-A4B-it-qat-F16.gguf` |
+| `mineru` | Document structure | `mradermacher/MinerU2.5-Pro-2604-1.2B-GGUF` | `MinerU2.5-Pro-2604-1.2B.f16.gguf` |
+| | | | `MinerU2.5-Pro-2604-1.2B.mmproj-f16.gguf` |
+| `minicpm-v` | OCR | `openbmb/MiniCPM-V-2_6-gguf` | `ggml-model-Q4_K_M.gguf` → `minicpm-v-2.6-Q4_K_M.gguf` |
+| | | | `mmproj-model-f16.gguf` → `minicpm-v-2.6-mmproj-f16.gguf` |
+| `minicpm-v-4.5` | OCR | `openbmb/MiniCPM-V-4_5-gguf` | `ggml-model-Q4_K_M.gguf` → `minicpm-v-4.5-Q4_K_M.gguf` |
+| | | | `mmproj-model-f16.gguf` → `minicpm-v-4.5-mmproj-f16.gguf` |
+| `nemotron-nano` | OCR | `Vastined/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-GGUF` | `NVIDIA-Nemotron-Nano-12B-v2-VL-Q5_K_M.gguf` |
+| | | | `NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf` |
 
-> [!NOTE]
-> This node was originally considered as a dual-purpose workstation/AI worker, but the decision was made to keep it as a dedicated AI inference node only. No desktop environment is installed.
+### Add a Model
 
-## Application Stack
-
-### LLM Backend (llama-swap)
-
-[llama-swap](https://github.com/mostlygeek/llama-swap) runs as a native NixOS service (`services.llama-swap`) with CUDA-accelerated [llama.cpp](https://github.com/ggerganov/llama.cpp) as the inference backend. It provides an OpenAI-compatible API and automatically manages model loading/unloading.
-
-- Declared in `modules/llama-swap.nix` (uses `pkgs-unstable` for both `llama-swap` and `llama-cpp`)
-- `llama-cpp` is overridden with `cudaSupport = true` for GPU acceleration
-- Listens on `100.90.253.20:8080` (bound to Tailscale IP via `listenAddress`, firewall opened via `openFirewall = true`)
-- Access is restricted to the internal Tailscale network
-
-**Current models:** 
-- [Qwen3-VL-8B-Instruct](https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF) (`Q4_K_M` quantization) — a vision-language model supporting both text and image inputs. Ideal for document processing (Paperless-GPT).
-- [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) (`Q4_K_XL` quantization) — standard text/chat model (16k context).
-- **Qwen3.5-9B Hermes** (`Q4_K_XL` quantization) — optimized version for Hermes coding agent with 120k context and Flash Attention.
-- [Qwen3.6-35B-A3B](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) (`UD-Q4_K_M` quantization) — 35B sparse MoE model (3B active params). Uses `--n-cpu-moe 20` to offload routed experts to system RAM, fitting within 16GB VRAM, with `--reasoning-budget 2048` and Flash Attention. Requires ≥32GB system RAM.
-- [GLM-OCR](https://huggingface.co/ggml-org/GLM-OCR-GGUF) (`f16` quantization) — an alternative vision model optimized specifically for OCR tasks.
-- [Gemma 4 E4B](https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF) (`Q4_K_M` quantization) — highly efficient text/vision model optimized for edge devices, ideal for fast parallel tagging (51.2k context).
-- [Gemma 4 12B](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF) (`UD-Q4_K_XL` quantization) — mid-sized, unified encoder-free multimodal model from Google DeepMind (32.7k context, Flash Attention, Q8_0 KV cache).
-- [Gemma 4 12B QAT](https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF) (`UD-Q4_K_XL` quantization) — mid-sized, unified encoder-free multimodal model from Google DeepMind optimized using Quantization-Aware Training (131k context).
-- [Gemma 4 26B-A4B QAT](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF) (`UD-Q4_K_XL` quantization) — 26B MoE model (4B active params) optimized using Quantization-Aware Training (131k context, `--n-cpu-moe 20`).
-- [MinerU 2.5 Pro](https://huggingface.co/mradermacher/MinerU2.5-Pro-2604-1.2B-GGUF) (`f16` quantization) — specialized multimodal model for document parsing and structure extraction.
-- [MiniCPM-V 2.6](https://huggingface.co/openbmb/MiniCPM-V-2_6-gguf) (`Q4_K_M` quantization) — a highly capable 8B multimodal model, excellent alternative for OCR and visual reasoning.
-- [MiniCPM-V 4.5](https://huggingface.co/openbmb/MiniCPM-V-4_5-gguf) (`Q4_K_M` quantization) — the bleeding-edge iteration of MiniCPM-V, boasting better OCR accuracy.
-- [Nemotron-Nano-12B-VL](https://huggingface.co/Vastined/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-GGUF) (`Q5_K_M` quantization) — NVIDIA's 12B multimodal model with strong OCR capabilities.
-- **GLM-OCR CPU** (`f16` quantization) — the same GLM-OCR model, but executed entirely on the CPU (`-ngl 0`) via `llama-swap`. Useful for saving VRAM.
-
-| Model | Context size | GPU layers | TTL | Vision projector / Flags |
-|---|---|---|---|---|
-| Qwen3-VL-8B | 51,200 tokens | 99 (full) | 300s | `mmproj-Qwen3VL-8B-Instruct-F16.gguf` |
-| Qwen3.5-9B | 16,384 tokens | 99 (full) | 300s | N/A |
-| Qwen3.5-9B Hermes | 120,000 tokens | 99 (full) | 300s | Flash Attention (`--flash-attn on`) |
-| Qwen3.6-35B-A3B | 131,072 tokens (2 × 64K slots) | 99 (full) + `--n-cpu-moe 20` | 300s | `mmproj-Qwen3.6-35B-A3B-BF16.gguf`, `--reasoning-budget 2048`, `--flash-attn on` |
-| GLM-OCR | 16,384 tokens | 99 (full) | 300s | `mmproj-GLM-OCR-Q8_0.gguf` |
-| Gemma 4 E4B | 51,200 tokens | 99 (full) | 300s | `mmproj-gemma-4-E4B-F16.gguf`, `--image-min-tokens 1024 --image-max-tokens 2240` |
-| Gemma 4 12B | 32,768 tokens | 99 (full) | 300s | `--flash-attn on --cache-type-k q8_0 --cache-type-v q8_0` |
-| Gemma 4 12B QAT | 131,072 tokens | 99 (full) | 300s | `mmproj-gemma-4-12B-it-qat-F16.gguf`, `--flash-attn on`, Q8_0 KV cache |
-| Gemma 4 26B-A4B QAT | 131,072 tokens | 99 (full) + `--n-cpu-moe 20` | 300s | `mmproj-gemma-4-26B-A4B-it-qat-F16.gguf`, `--flash-attn on`, Q8_0 KV cache |
-| MinerU 2.5 | 16,384 tokens | 99 (full) | 300s | `MinerU2.5-Pro-2604-1.2B.mmproj-f16.gguf` |
-| MiniCPM-V 2.6 | 16,384 tokens | 99 (full) | 300s | `minicpm-v-2.6-mmproj-f16.gguf` |
-| MiniCPM-V 4.5 | 16,384 tokens | 99 (full) | 300s | `minicpm-v-4.5-mmproj-f16.gguf` |
-| Nemotron-Nano 12B | 16,384 tokens | 99 (full) | 300s | `NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf` |
-| GLM-OCR (CPU) | 16,384 tokens | 0 (CPU only) | 300s | `mmproj-GLM-OCR-Q8_0.gguf` |
-
-**Model files** must be downloaded manually to `/var/lib/models/` on the gpu-worker. Since `/var/lib` is owned by root, use `sudo`:
-
-```bash
-sudo mkdir -p /var/lib/models
-sudo wget -O /var/lib/models/Qwen3-VL-8B-Instruct-Q4_K_M.gguf \
-  "https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3-VL-8B-Instruct-Q4_K_M.gguf"
-sudo wget -O /var/lib/models/mmproj-Qwen3VL-8B-Instruct-F16.gguf \
-  "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-8B-Instruct-F16.gguf"
-sudo wget -O /var/lib/models/Qwen3.5-9B-UD-Q4_K_XL.gguf \
-  "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-UD-Q4_K_XL.gguf"
-sudo wget -O /var/lib/models/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf \
-  "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-sudo wget -O /var/lib/models/mmproj-Qwen3.6-35B-A3B-BF16.gguf \
-  "https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/mmproj-BF16.gguf"
-sudo wget -O /var/lib/models/GLM-OCR-f16.gguf \
-  "https://huggingface.co/ggml-org/GLM-OCR-GGUF/resolve/main/GLM-OCR-f16.gguf"
-sudo wget -O /var/lib/models/mmproj-GLM-OCR-Q8_0.gguf \
-  "https://huggingface.co/ggml-org/GLM-OCR-GGUF/resolve/main/mmproj-GLM-OCR-Q8_0.gguf"
-sudo wget -O /var/lib/models/gemma-4-E4B-it-Q4_K_M.gguf \
-  "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf"
-sudo wget -O /var/lib/models/mmproj-gemma-4-E4B-F16.gguf \
-  "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-F16.gguf"
-sudo wget -O /var/lib/models/gemma-4-12b-it-UD-Q4_K_XL.gguf \
-  "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-UD-Q4_K_XL.gguf"
-sudo wget -O /var/lib/models/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf \
-  "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/main/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
-sudo wget -O /var/lib/models/mmproj-gemma-4-12B-it-qat-F16.gguf \
-  "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/main/mmproj-F16.gguf"
-sudo wget -O /var/lib/models/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf \
-  "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"
-sudo wget -O /var/lib/models/mmproj-gemma-4-26B-A4B-it-qat-F16.gguf \
-  "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF/resolve/main/mmproj-F16.gguf"
-sudo wget -O /var/lib/models/MinerU2.5-Pro-2604-1.2B.f16.gguf \
-  "https://huggingface.co/mradermacher/MinerU2.5-Pro-2604-1.2B-GGUF/resolve/main/MinerU2.5-Pro-2604-1.2B.f16.gguf"
-sudo wget -O /var/lib/models/MinerU2.5-Pro-2604-1.2B.mmproj-f16.gguf \
-  "https://huggingface.co/mradermacher/MinerU2.5-Pro-2604-1.2B-GGUF/resolve/main/MinerU2.5-Pro-2604-1.2B.mmproj-f16.gguf"
-sudo wget -O /var/lib/models/minicpm-v-2.6-Q4_K_M.gguf \
-  "https://huggingface.co/openbmb/MiniCPM-V-2_6-gguf/resolve/main/ggml-model-Q4_K_M.gguf"
-sudo wget -O /var/lib/models/minicpm-v-2.6-mmproj-f16.gguf \
-  "https://huggingface.co/openbmb/MiniCPM-V-2_6-gguf/resolve/main/mmproj-model-f16.gguf"
-sudo wget -O /var/lib/models/minicpm-v-4.5-Q4_K_M.gguf \
-  "https://huggingface.co/openbmb/MiniCPM-V-4_5-gguf/resolve/main/ggml-model-Q4_K_M.gguf"
-sudo wget -O /var/lib/models/minicpm-v-4.5-mmproj-f16.gguf \
-  "https://huggingface.co/openbmb/MiniCPM-V-4_5-gguf/resolve/main/mmproj-model-f16.gguf"
-sudo wget -O /var/lib/models/NVIDIA-Nemotron-Nano-12B-v2-VL-Q5_K_M.gguf \
-  "https://huggingface.co/Vastined/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-GGUF/resolve/main/NVIDIA-Nemotron-Nano-12B-v2-VL-Q5_K_M.gguf"
-sudo wget -O /var/lib/models/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf \
-  "https://huggingface.co/Vastined/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-GGUF/resolve/main/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf"
-```
-
-**Adding more models:** Edit `modules/llama-swap.nix` and add entries to `settings.models`. llama-swap will automatically swap between them on demand — only one model is loaded at a time (unless a `matrix` is defined).
-
-**Integration:** Services such as Paperless-GPT and Hindsight can connect to this instance's API at `http://<gpu-worker-ip>:8080`.
-
-### System Tools
-
-The following CLI tools are provisioned on the GPU Worker for administration and diagnostics:
-
-| Tool | Source | Notes |
-|---|---|---|
-| `git`, `gh` | `configuration.nix` | Version control & GitHub CLI |
-| `docker`, `docker-compose` | `common.nix` | Container runtime |
-| `docker-buildx` | `configuration.nix` | Multi-platform builds |
-| `neovim` | `configuration.nix` | Editor |
-| `yazi`, `tree` | `common.nix` / `configuration.nix` | File navigation |
-| `btop` | `common.nix` / `configuration.nix` | Resource monitor TUI |
-| `lazydocker` | `configuration.nix` | Docker TUI |
-| `nvtop` | `configuration.nix` | GPU monitoring TUI |
-| `ethtool` | `configuration.nix` | Network interface configuration (WOL) |
-| `pciutils` | `configuration.nix` | `lspci` for hardware diagnostics |
+1. Download the file on `gpu-worker`:
+   ```bash
+   sudo mkdir -p /var/lib/models
+   sudo wget -O /var/lib/models/<local-name> "https://huggingface.co/<repository>/resolve/main/<file>"
+   ```
+2. Add the model to `settings.models` in `modules/llama-swap.nix`.
+3. Add the model to the table above.
+4. Push the change to `main`.
 
 ## Wake-on-LAN
 
-To reduce power draw, this node can be shut down when idle and woken remotely via magic packet.
+`gpu-worker` starts when it receives a magic packet. You can send the packet in two ways:
 
-**Implementation:**
-- **NIC Config:** WOL is enabled via a NetworkManager connection profile in `configuration.nix` (`wake-on-lan = 64`, i.e. magic packet) on interface `enp7s0`. This persists correctly across reboots — udev rules alone get overridden by NetworkManager.
-- **BIOS:** "Wake on LAN" / "Power On By PCI-E" is enabled in the motherboard BIOS.
-- **MAC Address:** `a8:a1:59:f0:be:6a`
-- **Triggering:**
-  - **Home Assistant:** Built-in `wake_on_lan` integration with a switch entity.
-  - **CLI (infra-node):** `wakeonlan a8:a1:59:f0:be:6a` (package installed on `infra-node`).
+- **Home Assistant:** Use the switch of the `wake_on_lan` integration.
+- **`infra-node`:** Run `wakeonlan a8:a1:59:f0:be:6a`.
+
+A NetworkManager profile for the interface `enp7s0` enables this function. NetworkManager ignores a udev rule. In the BIOS, "Wake on LAN" or "Power On By PCI-E" must be on.

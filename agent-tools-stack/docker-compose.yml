@@ -145,7 +145,7 @@ services:
   # federation off, reached over LAN/Tailscale only. The public config is the inline
   # `synapse_homeserver` config at the end of this file (Hawser can't bind-mount repo files);
   # /data/secrets.yaml (database block, registration secret) and the signing key live only in
-  # the synapse_data volume. See docs/architecture.md#matrix-homeserver.
+  # the synapse_data volume. See docs/ai-agents.md#matrix-homeserver.
   synapse:
     image: ghcr.io/element-hq/synapse:latest
     container_name: synapse

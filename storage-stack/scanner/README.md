@@ -1,56 +1,42 @@
-# Scanner Service (HP ScanJet Pro 2600 f1)
+# Scanner Service
 
-This service manages the physical document scanner for the homelab. It runs as a Docker container, interfacing with an **HP ScanJet Pro 2600 f1** flatbed/ADF scanner over USB, monitoring the Automatic Document Feeder (ADF), and delivering scanned PDFs directly into Paperless-ngx.
+This container controls an HP ScanJet Pro 2600 f1. When you put paper in the document feeder, it scans the pages and sends a PDF to Paperless-ngx.
 
----
+## Operation
 
-## How It Works
+1. `ipp-usb` connects to the scanner through USB. It supplies the eSCL protocol at `http://localhost:60000/eSCL`.
+2. `scripts/adf-monitor.sh` reads the status of the document feeder continuously.
+3. When there is paper in the feeder, the script waits for `ADF_LOAD_DELAY` seconds. Then it starts `scripts/scan.sh`.
+4. `scan.sh` scans all pages with `sane-airscan` and makes one PDF with `img2pdf`.
+5. The script copies the PDF to `/output` with a temporary name and then renames it. Thus Paperless does not read an incomplete file.
 
-1. **IPP-over-USB Bridge (`ipp-usb`)**:
-   - The scanner communicates via the eSCL (Apple AirScan) protocol encapsulated in USB.
-   - `ipp-usb` runs in standalone mode inside the container, exposing an HTTP endpoint on `http://localhost:60000/eSCL`.
-2. **SANE Airscan (`sane-airscan`)**:
-   - SANE connects to `http://localhost:60000/eSCL` statically configured in `/etc/sane.d/airscan.conf` (no Avahi/mDNS daemon required).
-3. **ADF Auto-Detection (`scripts/adf-monitor.sh`)**:
-   - The daemon continuously polls the eSCL status endpoint (`/eSCL/ScannerStatus`).
-   - When paper is loaded into the ADF (`<scan:AdfState>ScannerAdfLoaded`), it waits `ADF_LOAD_DELAY` seconds, then triggers `scripts/scan.sh`.
-4. **Scan & PDF Generation (`scripts/scan.sh`)**:
-   - Scans all pages from the feeder in batch mode via `scanimage`.
-   - Converts the resulting TIFF pages into a multi-page PDF using `img2pdf --pillow-limit-break`.
-   - Saves the final PDF into `/output` (bound to Paperless-ngx consume directory).
-5. **Reconnection & Self-Healing**:
-   - If the scanner enters sleep mode or power-cycles, `adf-monitor.sh` detects the USB disconnection and automatically restarts `ipp-usb` once the USB device reappears.
+If the scanner was off or in sleep mode, `adf-monitor.sh` starts `ipp-usb` again when the scanner is available.
 
----
+If the share is not available, the script reports that the scan failed.
 
-## Manual Commands
-
-You can interact with the running container at any time:
+## Commands
 
 ```bash
-docker exec scanner scanner-status   # Show USB detection, SANE status, and current modes
-docker exec scanner toggle-color     # Toggle between Color and Gray
-docker exec scanner toggle-duplex    # Toggle between Simplex (ADF) and Duplex (ADF Duplex)
-docker exec scanner scan-flatbed     # Trigger a single-page scan from the flatbed glass
+docker exec scanner scanner-status   # shows the USB, SANE and mode status
+docker exec scanner toggle-color     # changes between color and gray
+docker exec scanner toggle-duplex    # changes between one side and two sides
+docker exec scanner scan-flatbed     # scans one page from the glass
 ```
 
----
+## Deployment
 
-## Deployment (`storage-node` on `vault`)
+The service is in the [`storage-stack`](../docker-compose.yml) on `storage-node`. The deployment builds the image from this directory.
 
-The service is part of the `storage-stack` ([docker-compose.yml](../docker-compose.yml)) and is built from this directory on deployment.
+- **USB:** `vault` passes the scanner through to the VM. See [proxmox-setup.md](../../docs/proxmox-setup.md#usb-passthrough). The container gets all of `/dev/bus/usb`, because the address of the scanner can change.
+- **Output:** `storage-node` mounts the share `paperless-consume` of `services-node` at `/mnt/paperless-consume`. The mount occurs at the first access. Thus the container must use `rslave`, or it does not see the share.
 
-- **USB**: the scanner is plugged into `vault` and passed through to the `storage-node` VM by vendor/product ID, so it does not matter which port it is on (see [proxmox-setup.md](../../docs/proxmox-setup.md#usb-passthrough)). The container gets the whole `/dev/bus/usb` tree, so it finds the scanner on whichever bus and address the VM assigns.
-- **Output**: `storage-node` automounts the `paperless-consume` Samba share of `services-node` at `/mnt/paperless-consume` (`fileSystems` in `NixOS/nodes/storage-node/configuration.nix`), and the container binds it to `/output`. The bind uses `rslave` propagation: the share is only mounted on first access, and without it the mount would not reach an already running container.
-- **Atomic delivery**: `scan.sh` and `scan-flatbed.sh` copy the PDF to the share as `.<name>.pdf.tmp` and rename it, so Paperless never consumes a half-written file. If the share is unreachable the scan is reported as failed instead of saved.
+## Find a Fault
 
-### Troubleshooting
-
-On `storage-node`, in the order the pieces depend on each other:
+On `storage-node`, run these commands in this sequence:
 
 ```bash
-grep -H . /sys/bus/usb/devices/*/idVendor | grep 03f0   # scanner passed through to the VM
-findmnt /mnt/paperless-consume                          # share mounted (after first access)
-docker exec scanner scanner-status                      # container sees the scanner
-docker logs scanner                                     # scan and delivery log
+grep -H . /sys/bus/usb/devices/*/idVendor | grep 03f0   # the VM has the scanner
+findmnt /mnt/paperless-consume                          # the share is mounted
+docker exec scanner scanner-status                      # the container finds the scanner
+docker logs scanner                                     # the scan log
 ```

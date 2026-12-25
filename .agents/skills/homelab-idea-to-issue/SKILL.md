@@ -13,7 +13,7 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
    - NEVER edit, create, or delete files in `/home/kay/workspace/homelab`, and NEVER commit or push.
    - Before reading docs, you may refresh the checkout **only** if it is on `main` and completely clean (`[ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] && [ -z "$(git status --porcelain)" ] && git pull --ff-only`). Otherwise read the current checkout without touching git state.
 2. **Gather full homelab context first:**
-   - Read the relevant documentation in `docs/` (`architecture.md`, `services.md`, `deployment.md`, `monitoring.md`, `proxmox-setup.md`, `backup.md`, `gpu-worker.md`, `home-assistant.md`) and `README.md` (especially open To-Dos and decisions).
+   - Read the relevant documentation in `docs/` (`architecture.md` including its decisions, `ai-agents.md`, `services.md`, `deployment.md`, `monitoring.md`, `proxmox-setup.md`, `backup.md`, `gpu-worker.md`, `home-assistant.md`) and the open tasks in `README.md`.
    - Inspect relevant files in `NixOS/` and `*-stack/` when the idea touches concrete nodes, services, Caddy routes, Authelia SSO, monitoring, or Agenix secrets.
    - Check existing open GitHub issues (`gh issue list -R stefancyliax/homelab --state open --limit 50 --json number,title,url,labels`) to avoid duplicates and link related tickets.
 3. **Always write GitHub issues in English:**
