@@ -182,10 +182,11 @@ services:
 
   # Executor: MCP gateway for the agents (test). One endpoint (/org/<org>/mcp) in front of
   # the connected accounts and local services; the agents authenticate with a personal access
-  # token. Own login: the first user to sign up becomes the owner. Runs no model.
-  # All state lives in executor_data: the embedded database (PGlite), the apps, and the
-  # generated auth-secret.key and encryption.key. Losing encryption.key means reconnecting
-  # every account, so keep a copy of it outside the volume.
+  # token. People sign in through Authelia (admins only); the owner's password login stays as
+  # a fallback. Runs no model.
+  # All state lives in executor_data: the embedded database (PGlite) and the apps. The two
+  # keys come from the Dockhand env; losing EXECUTOR_ENCRYPTION_KEY means reconnecting every
+  # account, so keep a copy in the password manager.
   # Beta only, so the tag is pinned. Upgrade: back up the volume, bump the tag.
   executor:
     image: ghcr.io/usefulsoftwareco/executor-selfhost:2.0.0-beta.79
@@ -197,6 +198,16 @@ services:
     environment:
       # Must match the URL in the browser exactly, or sign-in is rejected
       BETTER_AUTH_URL: "https://executor.home.stefancyliax.de"
+      # Keys from the Dockhand env. No value here on purpose: while a variable is unset, Executor
+      # falls back to auth-secret.key / encryption.key in the volume. Must be the original values.
+      BETTER_AUTH_SECRET:
+      EXECUTOR_ENCRYPTION_KEY:
+      # SSO stays off until EXECUTOR_CLIENT_SECRET is set, since Executor won't start with a
+      # discovery URL but no secret
+      SSO_DISCOVERY_URL: "${EXECUTOR_CLIENT_SECRET:+https://auth.home.stefancyliax.de/.well-known/openid-configuration}"
+      SSO_CLIENT_ID: "executor"
+      SSO_CLIENT_SECRET: "${EXECUTOR_CLIENT_SECRET:-}"
+      SSO_ALLOWED_DOMAINS: "stefancyliax.de"
       # App code may reach private addresses (LAN, Tailscale) to wrap the local services.
       # Applies to every app in the instance, so install only apps you wrote or read.
       EXECUTOR_APPS_ALLOW_PRIVATE_FETCH: "true"

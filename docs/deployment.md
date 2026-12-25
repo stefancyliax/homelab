@@ -370,6 +370,7 @@ Mark the service as enrolled in the table below.
 | Hindsight UI (work) | ❌ None | ✅ Enrolled | Reverse proxy | Protected via Authelia forward_auth |
 | Hindsight API (work) | ❌ None | ⏭️ Skip | — | API-only, unprotected on private network |
 | Speaches | ❌ None | ⏭️ Skip | — | API-only, UI disabled |
+| Executor | ✅ Native | ✅ Enrolled | OAuth2/OIDC | `SSO_*` env, callback `/api/auth/callback/sso`, `client_secret_post`, PKCE. Restricted to `admins` (`admins_only` policy), because Executor creates a member account for everyone Authelia lets through. An existing password account has to connect SSO once on its Security page, and the emails must match. Password login can't be turned off. Agents use bearer tokens, not SSO |
 | Artifact hosting | ❌ None | ⏭️ Skip | — | Deliberately open on LAN/Tailscale; static pages served by Garage |
 | Obsidian URI Opener (`obsidian.home.stefancyliax.de`) | ❌ None | ⏭️ Skip | — | Static client-side HTML opener served by Caddy (`infra-stack/caddy/obsidian/index.html`) to hand off `obsidian://open` / Android `intent://` links from Matrix/Element |
 | Garage S3 API | ❌ None | ⏭️ Skip | — | API-only, authenticated by S3 access keys |
