@@ -27,7 +27,7 @@ services:
       - /mnt/data:/mnt/data:ro
 
   grimmory:
-    image: grimmory/grimmory:latest
+    image: grimmory/grimmory:v3.7.0 # Pinned: Dockhand deploys don't re-pull `latest`. Dump the database before upgrading.
     container_name: grimmory
     restart: unless-stopped
     depends_on:
@@ -43,6 +43,7 @@ services:
       - DATABASE_USERNAME=grimmory
       - DATABASE_PASSWORD=${GRIMMORY_DB_PASSWORD}
       - DISK_TYPE=LOCAL
+      - OIDC_ALLOW_UNSAFE_HOSTS=true # Authelia resolves to a LAN address, which Grimmory blocks by default since v3.3.2
     volumes:
       - grimmory_data:/app/data
       - /mnt/data/grimmory/books:/books
