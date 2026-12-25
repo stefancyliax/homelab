@@ -70,4 +70,4 @@ Reply in concise German formatted cleanly with simple Markdown suitable for Elem
 - Issue title
 - `Entropy: <N>/10` (+ short rationale)
 - 2–4 concise bullets with the key homelab context findings and open questions (if any)
-- Hint that replying in this Matrix thread updates the issue (and assigning `bot-stefancyliax` or mentioning `@bot-stefancyliax` on GitHub triggers automated PR implementation).
+- Hint that replying in this Matrix thread or mentioning `@bot-stefancyliax` on GitHub updates the issue (including `Entropy`), while assigning `bot-stefancyliax` on GitHub clarifies any remaining open questions via ticket comments and automatically implements a PR once `Entropy` reaches `0/10`.

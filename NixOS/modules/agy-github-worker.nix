@@ -36,12 +36,12 @@ in
       GITHUB_REPO = "stefancyliax/homelab";
       GITHUB_BOT_USER = "bot-stefancyliax";
       GITHUB_ALLOWED_ACTOR = "stefancyliax";
-      GITHUB_TRIGGER_LABEL = "agy";
       GH_HOSTS_FILE = ghHostsPath;
       REPO_DIR = repoDir;
       STATE_DIR = "/home/kay/.local/state/agy-github-worker";
       POLL_INTERVAL = "60";
       AGY_BIN = "/home/kay/.local/bin/agy";
+      BWRAP_BIN = "${pkgs.bubblewrap}/bin/bwrap";
       AGY_MODEL = "gemini-4-neon-high";
       AGY_TIMEOUT = "20m";
       MATRIX_HOMESERVER = "http://10.1.23.12:8008";
