@@ -37,7 +37,7 @@ Use this skill when `agy-github-worker` processes a GitHub issue or Pull Request
      - NEVER modify `.github/workflows/*` (the bot token intentionally lacks `workflow` scope).
 2. **Follow `.agents/rules/guide.md`:**
    - Read the relevant full documentation in `docs/` before making changes.
-   - Always update `docs/` and `README.md` tasks whenever implementing a change.
+   - Always update `docs/` whenever implementing a change, and delete completed tasks from `README.md`. Keep the documents short, as the guide specifies.
    - Never guess through genuine ambiguities or discrepancies — clarify all open questions in the ticket/PR comments first!
 3. **Respect `agent-node` (`kay`) boundaries:**
    - `kay` has no `sudo`, no Docker socket, no SSH access to other nodes, and no Agenix private SSH key.
@@ -76,7 +76,7 @@ Use this skill when `agy-github-worker` processes a GitHub issue or Pull Request
 
 ### 3. Implement & Validate (only when assigned AND `Entropy` reaches `0/10`, or clear PR follow-up)
 - Implement all required changes cleanly inside the current worktree, matching existing formatting, NixOS module style, and Docker Compose conventions.
-- Update relevant documentation in `docs/` and tasks in `README.md`.
+- Update relevant documentation in `docs/` and delete completed tasks from `README.md`.
 - **Mandatory validation before pushing:**
   - If ANY file under `NixOS/` was added or modified: run `./NixOS/check-nodes.sh` from the worktree root and fix every evaluation error before committing/pushing.
   - If any Python or shell script was added or modified: run `python3 -m py_compile <file>` / `bash -n <file>`.

@@ -1,399 +1,282 @@
 # Deployment
 
-This document covers how the homelab is deployed and managed — from NixOS system configurations to application containers. Everything follows a GitOps model where this repository is the single source of truth.
+This document describes how the nodes and the containers get their configuration. A push to `main` starts each deployment.
 
-## NixOS Provisioning
+| Layer | Tool | Operation |
+|---|---|---|
+| NixOS nodes | [Comin](https://github.com/nlewo/comin) | Each node gets its configuration from GitHub |
+| Containers | [Dockhand](https://github.com/nicotsx/dockhand) and [Hawser](https://github.com/nicotsx/hawser) | GitHub Actions starts Dockhand through a webhook |
 
-All Linux-based nodes (aside from HAOS and the NAS) are provisioned using NixOS for reproducible, declarative configurations.
+## NixOS Nodes
 
-### Flake Structure
+The configurations are a flake in `NixOS/`:
 
-The NixOS configurations live in the `NixOS/` directory and are managed as a Nix Flake:
+| Path | Content |
+|---|---|
+| `flake.nix`, `flake.lock` | Nodes, inputs and their versions |
+| `common.nix` | Configuration for all nodes |
+| `nodes/` | Configuration for each node. `nodes/nixos-base/` is the VM template |
+| `modules/` | Services that one or more nodes use |
+| `secrets/`, `secrets.nix` | Encrypted secrets and the keys that can decrypt them |
+| `check-nodes.sh` | Evaluates all nodes |
 
-```
-NixOS/
-├── flake.nix       # Flake entry point, defines inputs (nixpkgs, colmena, agenix)
-├── flake.lock      # Pinned dependency versions
-├── common.nix      # Shared base config (Tailscale, QEMU guest agent, base packages)
-├── nodes/          # Per-node configurations
-│   ├── infra-node/
-│   ├── services-node/
-│   ├── gpu-worker/
-│   └── runner-node/
-├── modules/        # Reusable NixOS modules
-│   ├── dockhand.nix
-│   ├── hawser.nix
-│   └── github-runner.nix
-├── secrets/        # Agenix-encrypted secret files (.age)
-└── secrets.nix     # Maps SSH public keys to secret files for decryption
-```
+### Comin
 
+All NixOS nodes use Comin. Comin gets the configuration from the `main` branch and applies it. An online node applies a change in approximately 60 seconds. A node that is off applies the change after it starts. The CI runner does not have SSH keys for the nodes.
 
-### Comin (Pull Model)
-
-For nodes that are frequently offline (like the `gpu-worker`), a push model would time out and fail the CI pipeline. These nodes instead run the [Comin](https://github.com/nlewo/comin) service, which:
-
-1. Authenticates to Git when the node powers on.
-2. Fetches the latest flake updates automatically.
-3. Applies them without manual intervention.
-
-This cleanly decouples intermittent nodes from the rigid timeouts of centralized push deployments.
-
-#### Why Migrate All Nodes to Comin?
-We are actively transitioning the entire cluster away from Colmena towards Comin for the following architectural benefits:
-- **Better Version Handling:** Native Comin deployments accurately stamp the OS with the Git Flake commit. Colmena-deployed hosts often generically show "25.11pre-git" without workarounds.
-- **Improved Security (No Centralized Push):** We no longer need a central GitHub Actions runner storing SSH private keys with root access to every single node.
-- **Resilience:** Comin natively handles intermittent nodes (like the GPU worker) entering and leaving the network without breaking CI pipelines.
-- **Architectural Alignment:** Using a single, unified deployment model across all nodes reduces operational overhead.
-- **Native Syntax:** Pull-based deployment allows us to completely omit Colmena-specific syntax (`colmenaHive` mapping and `deployment` attributes), returning fully to standard `nixosConfigurations`.
-
-### Secrets Management (Agenix)
-
-[Agenix](https://github.com/ryantm/agenix) encrypts secrets at rest in the repository using SSH public keys. At deployment time, NixOS decrypts them using the host's private SSH key.
-
-- **`secrets.nix`**: Maps which SSH public keys (host keys + user keys) can decrypt which secret files.
-- **`secrets/*.age`**: The encrypted secret payloads (e.g., `hawser-token.age`).
-- Secrets are referenced in NixOS configs via `age.secrets.<name>.file` and made available as files on the target system.
-
-#### Creating or Editing Secrets
-
-Agenix is not installed globally — run it via `nix run` from the `NixOS/` directory:
-
-```bash
-cd NixOS
-
-# Create or edit a secret (agenix runs with `set -u`, so set EDITOR explicitly if unset)
-EDITOR=vim nix run github:ryantm/agenix -- -e secrets/<secret-name>.age
-
-# Re-key all secrets (needed after adding a new host key to secrets.nix)
-nix run github:ryantm/agenix -- -r
-```
-
-> [!IMPORTANT]
-> You must add the secret entry to `secrets.nix` **before** running `agenix -e`. Agenix reads `secrets.nix` to determine which SSH public keys to encrypt the secret for.
-
-To generate a random secret and encrypt it in one step:
-
-```bash
-openssl rand -hex 32 | nix run github:ryantm/agenix -- -e secrets/<secret-name>.age
-```
-
-### VM Templating & Cloning
-
-When cloning a baseline NixOS VM into a Proxmox template, hardware-tied state must be wiped to avoid conflicts (Tailscale IP allocation, Agenix decryption, etc.):
-
-```bash
-# Run on the base VM right before converting to a template
-sudo rm /etc/machine-id
-sudo rm /etc/ssh/ssh_host_*
-sudo shutdown now
-```
-
-> [!NOTE]
-> NixOS automatically generates fresh SSH host keys and a new `machine-id` on the first boot of a cloned VM.
-
-## Application Deployment
-
-The application layer uses a GitOps pull-model via Docker Compose, orchestrated by Dockhand and Hawser.
-
-### Workflow
-
-1. Docker Compose files are maintained in this repository under `infra-stack/` and `services-stack/`.
-2. When code is pushed to `main`, a GitHub Actions workflow fires on the self-hosted runner.
-3. The runner triggers Dockhand's internal REST webhooks.
-4. Dockhand pulls the updated configurations from Git and routes the deployment to the target nodes via the Hawser agent API.
-
-### Dockhand & Hawser
-
-- **[Dockhand](https://github.com/nicotsx/dockhand):** Runs natively on the Infrastructure Node via NixOS OCI containers (not Docker Compose). It binds to the local Docker socket and orchestrates deployments across the cluster.
-- **[Hawser](https://github.com/nicotsx/hawser):** A lightweight agent that runs on remote nodes (like the Services Node). It mounts the local Docker socket and exposes a REST interface secured by an Agenix-encrypted token. Dockhand communicates with Hawser to deploy containers on remote nodes without exposing the raw Docker API.
-
-### Infrastructure vs. Services
-
-The application stacks are split across VMs to prevent monolithic failures:
-
-- **`infra-stack/`** → Infrastructure Node — foundational services (ZeroByte, Homepage, monitoring).
-- **`services-stack/`** → Services Node — user-facing applications (Paperless, Grimmory, etc.).
-- **`storage-stack/`** → Storage Node on `vault` — NextExplorer, Jellyfin, scanner service. 🔲 Planned: BamBuddy.
-- **`agent-tools-stack/`** → Agent Tools Node on `vault` — Hindsight with its embedding service (EmbeddingGemma 2) and extraction SLM (Gemma 4 E2B), Speaches (STT), Synapse, Executor, and the shared Agent Browser (Chromium + Playwright MCP). 🔲 Planned: pilot.
-- **`work-tools-stack/`** → Work Tools Node on `phil` — Hindsight (work instance).
-- **`frigate-stack/`** → Frigate Node on `phil` — empty so far. 🔲 Planned: Frigate.
-
-See [architecture.md](architecture.md) for the full service-to-node mapping.
-
-### Adding a New Service
-
-1. Create or append to the `docker-compose.yml` in the relevant stack directory (`infra-stack/`, `services-stack/`, `storage-stack/`, …).
-2. Commit and push to the `main` branch.
-3. The path-bound GitHub Actions workflow detects the change.
-4. The runner fires the appropriate Dockhand webhook, deploying the containers automatically via Hawser.
-
-## CI/CD Pipeline
-
-A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner inside the local network:
-
-- **`dockhand-infra.yml`**: Triggers the Dockhand webhook for `infra-stack` changes.
-- **`dockhand-services.yml`**: Triggers the Dockhand webhook for `services-stack` changes (`docker-compose.yml`).
-- **`dockhand-paperless.yml`**: Triggers the Dockhand webhook for `services-stack/paperless.compose.yml` changes.
-- **`dockhand-storage.yml`**: Triggers the Dockhand webhook for `storage-stack` changes (`docker-compose.yml`).
-- **`dockhand-work-tools.yml`**: Triggers the Dockhand webhook for `work-tools-stack` changes (`docker-compose.yml`).
-- **`dockhand-frigate.yml`**: Triggers the Dockhand webhook for `frigate-stack` changes (`docker-compose.yml`).
-- **`dockhand-agent-tools.yml`**: Triggers the Dockhand webhook for `agent-tools-stack` changes (`docker-compose.yml`).
-- **`nixos-check.yml`**: Evaluates every node (`NixOS/check-nodes.sh`, one node per process to stay within the runner's memory) on pushes and pull requests to `NixOS/**`, sending high-priority failure notifications to ntfy.
-
-### Weekly Flake Updates (`nixos-flake-updater`)
-
-Weekly NixOS flake updates are handled declaratively on `agent-node` by `NixOS/modules/nixos-flake-updater.nix` (replacing the retired `.github/workflows/update-runner.yml` workflow):
-
-- **Schedule:** Every Sunday at 08:00 `Europe/Berlin` (`Persistent = true`), running as `kay`.
-- **Scope:** Updates all lockfile inputs (`nixpkgs`, `nixpkgs-unstable`, `nixpkgs-runner`, `nixpkgs-claude`, `agenix`, `comin`) inside a temporary detached Git worktree so `/home/kay/workspace/homelab` stays clean and `chore/flake-update` never blocks `agy-github-worker`.
-- **Evidence & Risk Analysis:** Captures before/after per-node `nix eval` snapshots (kernel, `systemd`, Docker, Alloy, cAdvisor, Tailscale, Comin, Garage, Samba, Nvidia, `llama-swap`, `llama-cpp`, `github-runner`, `environment.systemPackages`, and `config.warnings`), runs `./NixOS/check-nodes.sh`, and invokes `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-flake-update/` to write an English breaking-change analysis and a `1–10` Risk assessment.
-- **Rolling PR & Notifications:** Opens or updates a single Ready-for-Review PR on `chore/flake-update` as `bot-stefancyliax` (automatically triggering `nixos-check.yml`), including failed evaluations clearly flagged as Risk `9–10` with error diagnosis. Posts a concise German summary with the Risk score and PR link to the `Homelab` Matrix room via `@agy`, and alerts `ntfy` (`homelab-alerts`) on unexpected runtime errors.
-
-### Self-Hosted Runner
-
-The runner is defined in `modules/github-runner.nix` and deployed to the `runner-node` VM by Comin. It registers itself with the repository under the labels `self-hosted` and `nixos`.
-
-- **Registration token:** The runner is registered by hand with a one-time token from GitHub (**Settings → Actions → Runners → New self-hosted runner**), stored on the VM at `/var/lib/secrets/github-runner-token`. It expires after an hour and is therefore not kept in the repo; no admin-scoped PAT lives on the CI machine. The file must stay in place — the service compares against it on every start and is skipped while it is missing.
-- **Re-registration:** Needed after rebuilding the VM, after changing the runner's name, labels or URL, or once GitHub has removed a runner that was offline for more than 14 days. Write a fresh token to the file and restart `github-runner-homelab.service`.
-- **Runner version:** GitHub stops serving jobs to runners that are more than ~30 days behind the latest release (`Runner version ... is deprecated and cannot receive messages`). The stable channel stops receiving runner bumps once it is EOL, so the package is taken from a dedicated `nixpkgs-runner` input (`nixos-unstable`) instead of the cluster-wide `nixpkgs`.
-- **Keeping it current:** `nixos-flake-updater` on `agent-node` updates `nixpkgs-runner` alongside the rest of `NixOS/flake.lock` every Sunday (08:00 `Europe/Berlin`), runs `NixOS/check-nodes.sh`, and opens (or refreshes) the rolling pull request on `chore/flake-update` with the runner release notes link. Once merged, Comin rolls the new runner out.
-
-> [!NOTE]
-> Because `nixos-flake-updater` runs on `agent-node` rather than the self-hosted runner itself, it can still open runner update PRs even if the runner goes offline — though `nixos-check.yml` won't report CI status until the runner is back.
-
-To bump the runner by hand:
-
-```bash
-cd NixOS
-nix flake update nixpkgs-runner
-```
-
-#### Provisioning the Runner VM
-
-1. Full-clone the NixOS base template on `phil`, migrate the clone to `vault` via PDM, boot it and read its host key:
-   ```bash
-   cat /etc/ssh/ssh_host_ed25519_key.pub
-   ```
-   Migrate the clone, not the template itself: remote migration does not support VMs with snapshots, and a full clone has none.
-   `nodes/runner-node/hardware-configuration.nix` and the GRUB settings match a clone of the old SeaBIOS template. The current template is OVMF (`nodes/nixos-base/`): for a clone of it, copy its `hardware-configuration.nix` and use the systemd-boot lines from its `configuration.nix` instead of the GRUB ones.
-2. Set that key as `runner-node` in `secrets.nix`, then re-key so the VM can decrypt the Comin PAT (see [Creating or Editing Secrets](#creating-or-editing-secrets)):
-   ```bash
-   cd NixOS
-   nix run github:ryantm/agenix -- -r
-   ```
-3. Commit and push to `main`, then bootstrap the VM:
-   ```bash
-   sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#runner-node'
-   ```
-4. Register the runner: create a token under **Settings → Actions → Runners → New self-hosted runner** (the value after `--token`), then on the VM paste it into the token file (finish with Enter and Ctrl-D) and start the service:
-   ```bash
-   sudo tee /var/lib/secrets/github-runner-token > /dev/null
-   sudo systemctl start github-runner-homelab.service
-   ```
-5. Verify that the runner is listening for jobs:
-   ```bash
-   journalctl -u github-runner-homelab.service -n 30 --no-pager
-   ```
-6. Add the VM's IP to `infra-stack/victoriametrics/scrape.yml`.
-
-### Provisioning the NUC
-
-`nuc` is a bare-metal node, so its `hardware-configuration.nix` comes from the machine itself. `configuration.nix` turns off the QEMU guest agent from `common.nix` and enables microcode and firmware. The node runs on Ethernet only; don't connect Wi-Fi alongside it (see [architecture.md](architecture.md#intel-nuc-nuc-physical-node)). To provision or reinstall it:
-
-1. Install NixOS on the NUC from the installer ISO (UEFI, systemd-boot) and enable SSH so you can reach it.
-2. Replace the placeholder with the generated hardware config and read the host key:
-   ```bash
-   nixos-generate-config --show-hardware-config
-   cat /etc/ssh/ssh_host_ed25519_key.pub
-   ```
-   Paste the first output over `nodes/nuc/hardware-configuration.nix`.
-3. Set the key as `nuc` in `secrets.nix`, add `nuc` to the `github-pat.age` entry and re-key so the node can decrypt the Comin PAT (see [Creating or Editing Secrets](#creating-or-editing-secrets)):
-   ```bash
-   cd NixOS
-   nix run github:ryantm/agenix -- -r
-   ```
-4. Commit and push to `main`, then bootstrap the node. From here on Comin keeps it up to date:
-   ```bash
-   sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#nuc'
-   ```
-5. Verify Comin picked it up. The node is already a scrape target at `10.1.23.5` in `infra-stack/victoriametrics/scrape.yml` (Comin, node exporter, Docker):
-   ```bash
-   journalctl -u comin.service -n 30 --no-pager
-   ```
-
-#### Claude Code Version
-
-Claude Code on `nuc` comes from a dedicated `nixpkgs-claude` input (`nixos-unstable`), like the runner's `nixpkgs-runner`. Newer models need a recent Claude Code, and it can't update itself from the Nix store, so bump the input when models are missing. Updating the shared `nixpkgs-unstable` instead would also bump the CUDA builds on `gpu-worker`, which are not in the public binary cache.
-
-```bash
-cd NixOS
-nix flake update nixpkgs-claude
-```
-
-## Deployment Commands
-
-### Automated Deployment (Comin)
-
-All nodes run the Comin systemd service. Pushing updates to the `NixOS/` directory in the `main` branch of this repository will automatically be pulled and applied by all VMs within 60 seconds without manual intervention or CI/CD pipelines.
-
-### Local Provisioning (Manual Bootstrapping)
-
-If you are provisioning a brand new node for the first time, you must bootstrap it using standard NixOS commands so it can install Comin:
-
-```bash
-cd NixOS
-sudo nixos-rebuild switch --flake .#<node-name>
-```
-
-> [!NOTE]
-> Once bootstrapped this exact way, the node permanently manages itself.
-
-### Checking Deployed Version
-
-To check the exact Git commit SHA that a NixOS node is currently running, log into the node and run:
+To see the commit that a node uses, run this command on the node:
 
 ```bash
 nixos-version --configuration-revision
 ```
 
-This returns the `self.rev` (or `self.dirtyRev`) set during the build, allowing you to instantly verify if the running configuration matches the remote repository.
+The Grafana dashboard "NixOS Fleet Versions" shows this data for all nodes. See [monitoring.md](monitoring.md#dashboards).
+
+### Flake Inputs
+
+`nixos-flake-updater` updates all inputs each week and opens a pull request. See [ai-agents.md](ai-agents.md#flake-updates). Two inputs supply only one or two packages, thus you can update them separately:
+
+| Input | Packages | Reason |
+|---|---|---|
+| `nixpkgs-runner` | GitHub runner | GitHub rejects a runner that is more than approximately 30 days behind the latest release |
+| `nixpkgs-claude` | Claude Code on `nuc`, `obsidian-headless` on `agent-node` | New Claude models operate only with a recent version of Claude Code |
+
+Do not update `nixpkgs-unstable` for these packages. That update also builds the CUDA packages for `gpu-worker` again.
+
+To update one input manually:
+
+```bash
+cd NixOS
+nix flake update <input>
+```
+
+## Secrets
+
+[Agenix](https://github.com/ryantm/agenix) encrypts the secrets in this repository with SSH public keys. Each node decrypts its secrets with its SSH host key. `secrets.nix` specifies the keys for each secret.
+
+To make or change a secret:
+
+1. Add the secret to `secrets.nix`. Agenix reads the keys from this file.
+2. Run these commands:
+   ```bash
+   cd NixOS
+   EDITOR=vim nix run github:ryantm/agenix -- -e secrets/<secret-name>.age
+   ```
+
+To encrypt a random value directly:
+
+```bash
+openssl rand -hex 32 | nix run github:ryantm/agenix -- -e secrets/<secret-name>.age
+```
+
+### Re-key the Secrets
+
+Do this procedure after you add or change a host key in `secrets.nix`:
+
+```bash
+cd NixOS
+nix run github:ryantm/agenix -- -r
+```
+
+## Add a NixOS VM
+
+1. Make a full clone of the NixOS template in Proxmox.
+2. If the VM goes on the other host, migrate the clone with Proxmox Datacenter Manager. Do not migrate the template, because a VM with snapshots cannot migrate.
+3. Start the VM and read its host key:
+   ```bash
+   cat /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+4. Add the node to `flake.nix` and `nodes/`. Copy the hardware configuration and the systemd-boot lines from `nodes/nixos-base/`.
+5. Add the host key to `secrets.nix`:
+   - If the node uses Hawser, add the key to `systems`.
+   - If it does not, add the key only to `github-pat.age` and the other necessary secrets. Comin uses `github-pat.age`.
+6. [Re-key the secrets](#re-key-the-secrets).
+7. Push the change to `main`.
+8. On the VM, apply the configuration for the first time:
+   ```bash
+   sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#<node-name>'
+   ```
+9. Make sure that Comin operates. Comin applies all subsequent changes.
+   ```bash
+   journalctl -u comin.service -n 30 --no-pager
+   ```
+10. Add the address of the node to `infra-stack/victoriametrics/scrape.yml`.
+
+### Make the VM Template
+
+Before you change a VM into a template, delete its identity. If you do not, the clones have the same identity. This causes problems with Tailscale and Agenix.
+
+```bash
+sudo rm /etc/machine-id
+sudo rm /etc/ssh/ssh_host_*
+sudo shutdown now
+```
+
+NixOS makes a new identity at the first start of a clone.
+
+### Install `nuc`
+
+`nuc` is a physical node. Do these steps, then continue with step 3 of [Add a NixOS VM](#add-a-nixos-vm).
+
+1. Install NixOS from the installer ISO with UEFI and systemd-boot.
+2. Enable SSH.
+3. Connect only Ethernet. See [architecture.md](architecture.md#nuc).
+4. Write the output of this command to `nodes/nuc/hardware-configuration.nix`:
+   ```bash
+   nixos-generate-config --show-hardware-config
+   ```
+
+## Containers
+
+Each stack directory contains the Docker Compose files for one node:
+
+| Stack | Node | Workflow |
+|---|---|---|
+| `infra-stack` | `infra-node` | `dockhand-infra.yml` |
+| `services-stack` | `services-node` | `dockhand-services.yml`, `dockhand-paperless.yml` |
+| `storage-stack` | `storage-node` | `dockhand-storage.yml` |
+| `agent-tools-stack` | `agent-tools-node` | `dockhand-agent-tools.yml` |
+| `work-tools-stack` | `work-tools-node` | `dockhand-work-tools.yml` |
+| `frigate-stack` | `frigate-node` | `dockhand-frigate.yml`. The stack is empty |
+
+A deployment has this sequence:
+
+1. A push to `main` changes a stack directory.
+2. The workflow for that stack runs on `runner-node` and calls the Dockhand webhook.
+3. Dockhand gets the files from Git and deploys the stack. For other nodes, it uses the Hawser agent on that node.
+
+Dockhand connects to Hawser with a token. Thus the Docker API is not open on the network.
+
+To add a service:
+
+1. Select the node. See [Workload Placement](architecture.md#workload-placement).
+2. Add the service to the Compose file of that stack.
+3. If the service has a web page, add a route to `infra-stack/caddy/Caddyfile`. Also add a tile to `infra-stack/homepage/services.yaml`.
+4. If the service has users, [add it to SSO](#add-an-oidc-client).
+5. Push the change to `main`.
+
+## Self-Hosted Runner
+
+`runner-node` runs the GitHub Actions workflows. `modules/github-runner.nix` contains its configuration. The labels are `self-hosted` and `nixos`.
+
+`nixos-check.yml` evaluates all nodes for each pull request that changes `NixOS/`. It evaluates one node at a time, because the runner has little memory. Workflows from external contributors run only after approval.
+
+### Register the Runner
+
+Do this procedure in these conditions:
+
+- You built the VM again.
+- You changed the name, the labels or the URL of the runner.
+- The runner was offline for more than 14 days, and GitHub removed it.
+
+Steps:
+
+1. On GitHub, open **Settings → Actions → Runners → New self-hosted runner**.
+2. Copy the value after `--token`. It is valid for one hour.
+3. On `runner-node`, run this command. Paste the token, then press Enter and Ctrl-D.
+   ```bash
+   sudo tee /var/lib/secrets/github-runner-token > /dev/null
+   ```
+4. Restart the service:
+   ```bash
+   sudo systemctl restart github-runner-homelab.service
+   ```
+5. Make sure that the runner waits for jobs:
+   ```bash
+   journalctl -u github-runner-homelab.service -n 30 --no-pager
+   ```
+
+Do not delete the token file. The service does not start without it.
+
+`runner-node` is a clone of an old template with SeaBIOS and GRUB. If you build it from the current template, use the hardware and boot configuration from `nodes/nixos-base/`.
 
 ## Single Sign-On (SSO)
 
-Authelia is deployed as the SSO provider on the `infra-stack`, providing OpenID Connect 1.0 (OIDC) identity services for all homelab applications.
+[Authelia](https://www.authelia.com/) on `infra-node` is the identity provider. Its address is `https://auth.home.stefancyliax.de`. There are two methods:
 
-### Architecture
+- **OIDC:** The application sends the user to Authelia. Use this method if the application supports it.
+- **Forward auth:** Caddy asks Authelia before it sends a request to the application.
 
-- **Identity Provider:** [Authelia](https://www.authelia.com/) (running as a Docker container on `infra-node`)
-- **User Database:** File-based (`users_database.yml`) with Argon2id password hashing
-- **OIDC Keys:** RSA 2048-bit private key + HMAC secret, managed via Agenix and mounted into the container at runtime
-- **Reverse Proxy:** Caddy handles TLS termination and routes traffic to both Authelia and OIDC-enabled services
+The users are in `infra-stack/authelia/users_database.yml` with Argon2id password hashes. Agenix supplies the keys and secrets of Authelia. The Compose file mounts them from `/run/agenix/`. All clients use the same OIDC keys, thus a new client does not get its own keys.
 
-### Secret Management
+### Add an OIDC Client
 
-OIDC cryptographic secrets are managed via Agenix and never stored in plaintext in the repository.
+1. Make a client secret:
+   ```bash
+   docker run --rm authelia/authelia:latest authelia crypto hash generate pbkdf2 \
+     --variant sha512 --random --random.length 72 --random.charset rfc3986
+   ```
+2. Keep the `Random Password` for the application. You cannot get it from the hash later.
+3. Find the redirect URI and the authentication method in the documentation of the application.
+4. Add the client to `identity_providers.oidc.clients` in `infra-stack/authelia/configuration.yml`. Use the service name in lowercase letters as the `client_id`. Use the `Digest` as the `client_secret`.
+   ```yaml
+         - client_id: '<client_id>'
+           client_name: '<name>'
+           client_secret: '<digest>'
+           public: false
+           token_endpoint_auth_method: client_secret_post  # or client_secret_basic
+           authorization_policy: one_factor
+           consent_mode: implicit
+           require_pkce: true
+           pkce_challenge_method: S256
+           response_types:
+             - code
+           scopes:
+             - openid
+             - profile
+             - email
+             - groups
+           redirect_uris:
+             - https://<service>.home.stefancyliax.de/<callback_path>
+   ```
+5. Set these values in the application:
+   - Issuer: `https://auth.home.stefancyliax.de`
+   - Client ID: the `client_id`
+   - Client secret: the `Random Password`, not the hash
+   - Scopes: `openid profile email groups`
+   - Redirect URI: the same value as in `configuration.yml`
+6. Push the change to `main`.
+7. After the deployment, restart the Authelia container. Authelia does not load a changed configuration automatically.
+8. Add the service to the table below.
 
-| Secret | Agenix Path | Container Mount | Purpose |
-|---|---|---|---|
-| HMAC Secret | `/run/agenix/authelia-oidc-hmac` | `/config/secrets/oidc_hmac` | Signs JWTs and session data |
-| RSA Private Key | `/run/agenix/authelia-oidc-rsa` | `/config/secrets/oidc_rsa.pem` | Signs OIDC ID tokens (JWKS) |
+### SSO Status
 
-These are decrypted by NixOS on boot (`infra-node/configuration.nix`) and mounted read-only into the Authelia container via `docker-compose.yml`.
+| Service | Method | Notes |
+|---|---|---|
+| Dockhand, Grimmory, NextExplorer | OIDC | |
+| Proxmox VE | OIDC | Uses the built-in OpenID Connect realm. The username claim is `preferred_username` |
+| Paperless-ngx | OIDC | `client_secret_basic`, no PKCE |
+| ZeroByte | OIDC | See [ZeroByte](#zerobyte) |
+| Jellyfin | OIDC | See [Jellyfin](#jellyfin) |
+| Executor | OIDC | See [Executor](#executor) |
+| Homepage, VictoriaMetrics, Paperless-GPT | Forward auth | |
+| Agent Browser UI, Hindsight UI (the two instances) | Forward auth | |
+| Grafana | Forward auth | Reads the user from the `Remote-User` header |
+| Home Assistant | 🔲 OIDC | Has its own login at this time |
+| Frigate | 🔲 Forward auth | |
+| Hindsight API (the two instances), Speaches | None | API only, on the private network |
+| Garage S3 | None | Uses S3 access keys |
+| Synapse | None | Has its own login |
+| Artifacts, ntfy, Obsidian link page | None | Open on the LAN and Tailscale |
 
-### Onboarding a New OIDC Client
+#### ZeroByte
 
-Follow these steps to enroll a new service into SSO:
+- Set the provider in **Settings → Organization → Single Sign-On**. The provider ID is `authelia`.
+- `BASE_URL` must use HTTPS, and `TRUSTED_ORIGINS` must contain the address of Authelia.
+- The client uses `client_secret_basic` and PKCE.
 
-#### 1. Generate the Client ID and Secret
+#### Jellyfin
 
-Each OIDC client needs a unique `client_id` and `client_secret` pair. Use the Authelia CLI to generate both.
+Jellyfin uses the plugin [`9p4/jellyfin-plugin-sso`](https://github.com/9p4/jellyfin-plugin-sso) with the provider name `authelia`, `client_secret_post` and PKCE.
 
-**Choose the `client_id`:**
+- Set "Disable Pushed Authorization" in the plugin. The plugin uses two different authentication methods, but Authelia permits only one for each client.
+- Set "Scheme Override" to `https`, because Jellyfin is behind Caddy.
+- In the native applications, log in with Quick Connect.
 
-Use the service name in lowercase as the `client_id` (e.g., `grimmory`, `grafana`, `proxmox`). The client ID is a public identifier — not a secret — so there's no security benefit to randomizing it.
+#### Executor
 
-**Generate the `client_secret`:**
-
-Run the same command again to generate a separate secret:
-
-```bash
-docker run --rm authelia/authelia:latest authelia crypto hash generate pbkdf2 \
-  --variant sha512 --random --random.length 72 --random.charset rfc3986
-```
-
-This outputs two values:
-- **Random Password:** The plain-text client secret → give this to the application
-- **Digest:** The PBKDF2 hash → put this in `configuration.yml` as `client_secret`
-
-> [!IMPORTANT]
-> Save the plain-text **Random Password** immediately — it cannot be recovered from the hash. The application needs this value to authenticate with Authelia.
-
-#### 2. Add the Client to Authelia
-
-Add a new entry under `identity_providers.oidc.clients` in `infra-stack/authelia/configuration.yml`:
-
-```yaml
-      - client_id: '<client_id>'
-        client_name: '<Human Readable Name>'
-        client_secret: '<pbkdf2_hash_from_step_1>'
-        public: false
-        token_endpoint_auth_method: client_secret_post  # or client_secret_basic, check the app's docs
-        authorization_policy: one_factor
-        consent_mode: implicit  # no consent screen; all clients here are our own apps
-        require_pkce: true
-        pkce_challenge_method: S256
-        response_types:
-          - code
-        scopes:
-          - openid
-          - profile
-          - email
-          - groups
-        redirect_uris:
-          - https://<service>.home.stefancyliax.de/<callback_path>
-```
-
-> [!TIP]
-> Check the application's OIDC documentation for the correct `redirect_uris` callback path and whether it uses `client_secret_post` or `client_secret_basic`.
-
-#### 3. Configure the Application
-
-In the application's configuration (usually environment variables), set:
-- **Issuer / Provider URL:** `https://auth.home.stefancyliax.de`
-- **Client ID:** The `client_id` from step 2
-- **Client Secret:** The **plain-text** secret from step 1 (not the hash)
-- **Scopes:** `openid profile email groups`
-- **Redirect URI:** Must exactly match what's in `configuration.yml`
-
-#### 4. Update the Enrollment Matrix
-
-Mark the service as enrolled in the table below.
-
-### SSO Enrollment Matrix
-
-| Service | SSO Support | Enrollment Status | Protocol | Notes |
-|---|---|---|---|---|
-| **Infrastructure** | | | | |
-| Homepage | ✅ Native | ✅ Enrolled | Auth Proxy | Protected via Authelia forward_auth |
-| Grafana | ✅ Native | ✅ Enrolled | Auth Proxy | Configured via Authelia forward_auth / GF_AUTH_PROXY |
-| VictoriaMetrics / Prometheus | ❌ None | ✅ Enrolled | Auth Proxy | Protected via Authelia forward_auth |
-| Dockhand | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
-| **Services** | | | | |
-| Paperless-ngx | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Via `allauth.socialaccount.providers.openid_connect`, `client_secret_basic`, no PKCE |
-| Paperless-GPT | ❌ None | ✅ Enrolled | Auth Proxy | Protected via Authelia forward_auth |
-| ZeroByte | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Provider registered in the UI (Settings → Organization → Single Sign-On), provider ID `authelia`. Needs `BASE_URL` on HTTPS and Authelia in `TRUSTED_ORIGINS`; `client_secret_basic`, PKCE |
-| Grimmory | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
-| NextExplorer | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
-| Hindsight UI | ❌ None | ✅ Enrolled | Reverse proxy | Protected via Authelia forward_auth |
-| Hindsight API | ❌ None | ⏭️ Skip | — | API-only, unprotected on private network |
-| Hindsight UI (work) | ❌ None | ✅ Enrolled | Reverse proxy | Protected via Authelia forward_auth |
-| Hindsight API (work) | ❌ None | ⏭️ Skip | — | API-only, unprotected on private network |
-| Speaches | ❌ None | ⏭️ Skip | — | API-only, UI disabled |
-| Executor | ✅ Native | ✅ Enrolled | OAuth2/OIDC | `SSO_*` env, callback `/api/auth/callback/sso`, `client_secret_post`, PKCE. Restricted to `admins` (`admins_only` policy), because Executor creates a member account for everyone Authelia lets through. An existing password account has to connect SSO once on its Security page, and the emails must match. Password login can't be turned off. Agents use bearer tokens, not SSO |
-| Artifact hosting | ❌ None | ⏭️ Skip | — | Deliberately open on LAN/Tailscale; static pages served by Garage |
-| Obsidian URI Opener (`obsidian.home.stefancyliax.de`) | ❌ None | ⏭️ Skip | — | Static client-side HTML opener served by Caddy (`infra-stack/caddy/obsidian/index.html`) to hand off `obsidian://open` / Android `intent://` links from Matrix/Element |
-| Garage S3 API | ❌ None | ⏭️ Skip | — | API-only, authenticated by S3 access keys |
-| Agent Browser (Chromium UI) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via Authelia `forward_auth` (`browser.home.stefancyliax.de`) |
-| Agent Browser (Playwright MCP / CDP) | ❌ None | ⏭️ Skip | — | Internal to the `agent-tools-stack` Docker network (not published on the LAN); reached only through Executor |
-| Jellyfin | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Via the SSO plugin (`9p4/jellyfin-plugin-sso`), provider name `authelia`, `client_secret_post`, PKCE. Tick "Disable Pushed Authorization" in the plugin: it sends Basic auth to Authelia's PAR endpoint but posts the secret to the token endpoint, and an Authelia client allows only one method. Needs Scheme Override `https` behind Caddy. Native apps sign in via Quick Connect |
-| Frigate | ❌ None | 🔲 Planned | Reverse proxy | Needs auth proxy in front |
-| **Dedicated VMs / Nodes** | | | | |
-| Home Assistant | ✅ Native | 🔲 Planned | OAuth2/OIDC | Via auth provider integration |
-| Proxmox VE | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OpenID Connect realm, username-claim set to `preferred_username` |
-
-### Implementation Notes
-
-- Services marked **Reverse proxy** will need Caddy's `forward_auth` middleware placed in front of them.
-- Services marked **Skip** are internal/API-only and don't require user-facing SSO.
-- The OIDC JWKS keys and HMAC secret are shared across all clients — you do **not** need to generate new keys per service.
-- Only the `client_id` / `client_secret` pair is unique per service.
-
-## Deployment Monitoring
-
-Monitoring the health and status of deployments is managed using VictoriaMetrics and Grafana.
-
-- **Comin metrics:** Comin nodes export GitOps status metrics on port 4243, which VictoriaMetrics scrapes to track pull-based deployment success and revision history.
-- **Deployment dashboards:** Grafana visualizes rollout status, Comin failures, pending reboots, and current running revisions across the cluster via the provisioned `NixOS Fleet Versions` dashboard (`nixos_versions.json`).
-
-See [monitoring.md](monitoring.md) for the full monitoring stack design.
+- The client uses `client_secret_post` and PKCE. The callback path is `/api/auth/callback/sso`.
+- The Authelia policy `admins_only` permits only the group `admins`. Without it, each Authelia user gets an Executor account.
+- Agents use bearer tokens, not SSO.
+- An existing account must connect to SSO one time on its Security page. The email address must be the same as in Authelia.
+- You cannot set the password login to off.

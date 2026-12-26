@@ -1,88 +1,56 @@
 # Backup
 
-This document describes the backup strategy for the homelab — how data is backed up, where it goes, and how to recover from failures.
+This document describes which data has a backup and how to restore it.
 
-## What Gets Backed Up
+## Backup Status
 
-| Data | Backup Method | Notes |
-|---|---|---|
-| This repository | GitHub | The Git repo is the source of truth for all NixOS configs, Docker Compose files, and documentation. Inherently backed up by being hosted on GitHub. |
-| Obsidian vault (`Knowledgebase`) | `kb-git-backup` (`agent-node`) → GitHub | Daily 04:00 systemd timer on `agent-node` mirrors `/home/kay/knowledgebase` into a dedicated clone and pushes `backup YYYY-MM-DD` to `stefancyliax/knowledgebase` via a repo-scoped deploy key (`secrets/kb-backup-deploy-key.age`), preserving `.obsidian/` and `.gitignore` on GitHub. |
-| Application volumes on `services-node` | ZeroByte → Google Drive | Databases and bind mounts under `/mnt/data`, such as the Paperless data. |
-| Application volumes on `vault` | Not backed up | Hindsight, Synapse, Executor and Garage on `agent-tools-node`, and the other guests on `vault`. 🔲 Planned, see the to-do in the [README](../README.md#implementation-1). |
-| Proxmox host config | Manual | Network interfaces, storage definitions, `/etc/pve` backups. |
-| Full VM images | Not backed up | NixOS VMs are rebuilt from this repository; only their data is backed up. See [Local Backups](#local-backups). |
-| NAS shares | Local copy + cloud (planned) | See [NAS Data](#nas-data--planned). |
-
-## Cloud Backups (ZeroByte)
-
-### Overview
-
-The primary backup strategy relies on [ZeroByte](https://github.com/nicotsx/zerobyte) to push encrypted, deduplicated backups to Google Drive via Restic. This ensures critical data survives total physical site loss.
-
-**Current status:** ✅ ZeroByte is deployed and functional in the `services-stack` with configured backup targets, schedules, and retention policies.
-
-### Setup & Pipeline Architecture
-
-The backup pipeline is fully integrated into the GitOps and NixOS configuration:
-
-1. **Rclone Configuration:** Google Drive remote credentials are encrypted via Agenix (`secrets/rclone-conf.age`) and automatically decrypted to `/etc/rclone/rclone.conf` on the `services-node`.
-2. **Read-only Volume Mounts:** The host application storage (`/mnt/data`) is mounted into the ZeroByte container as a read-only volume (`/mnt/data:/mnt/data:ro`), preventing accidental modifications during backups.
-3. **Automated Database & Media Exports:** Rather than relying solely on live database volume snapshots, `services-node` runs an automated daily systemd timer (`paperless-exporter`) at 02:00:
-   ```bash
-   docker exec paperless-ngx document_exporter /usr/src/paperless/export --delete
-   ```
-   This exports consistent database dumps and media archives into `/mnt/data/paperless/export` right before ZeroByte triggers its offsite sync.
-4. **Notifications:** ZeroByte is configured with `WEBHOOK_ALLOWED_ORIGINS=http://10.1.23.184:2586` to publish backup success/failure reports directly to the `homelab-backups` topic on ntfy.
-
-## Local Backups
-
-### VM Images
-
-Full VM images are not backed up, and there is no Proxmox Backup Server:
-
-- NixOS VMs hold no unique state outside their data directories and are rebuilt from this repository.
-- Application data is covered by ZeroByte.
-- Guests outside GitOps (HAOS, Proxmox Datacenter Manager) rely on their own backup/export features or are quick to set up again.
-
-### NAS Data (🔲 Planned)
-
-The HDDs in `storage-node` run without parity, so protection comes from copies:
-
-| Data | Protection |
+| Data | Backup |
 |---|---|
-| Important shares | Local copy on the 2 TB disk (restic) + offsite to Google Drive (ZeroByte/restic) |
-| Home Assistant backups | HAOS writes its built-in backups to a NAS share, which is treated as an important share |
-| Media | None — re-acquirable |
-| Garage (dev data) | None |
+| Configuration and documentation | This repository on GitHub |
+| Data in `/mnt/data` on `services-node` | ZeroByte to Google Drive |
+| Obsidian vault | `kb-git-backup` on `agent-node` pushes it to a GitHub repository [each day](ai-agents.md#scheduled-jobs) |
+| Data on the guests of `vault` | None. 🔲 Planned, see the [README](../README.md#storage-and-backup) |
+| Proxmox host configuration | Manual |
+| Home Assistant | 🔲 Planned: its built-in backups on a NAS share |
+| Important NAS shares | 🔲 Planned: a restic copy on the 2 TB disk and a copy on Google Drive |
+| Media, Garage data | None. This data can be replaced |
+| VM images | None. The repository can build each NixOS VM again |
 
-## Recovery Procedures
+## ZeroByte
 
-### Recovering Application Data from Google Drive
+[ZeroByte](https://github.com/nicotsx/zerobyte) is in the `services-stack`. It uses restic and rclone to send encrypted backups to Google Drive.
 
-1. Install Restic and Rclone on the recovery node.
-2. Configure the Rclone remote using the credentials from `secrets/rclone-conf.age`.
-3. Mount or restore the target repository:
+- Agenix writes the rclone configuration to `/etc/rclone/rclone.conf` on `services-node`. The secret is `rclone-conf.age`.
+- ZeroByte has read-only access to `/mnt/data`.
+- Each day at 02:00, `paperless-exporter` writes the Paperless database and documents to `/mnt/data/paperless/export`. A copy of a live database can be damaged, but this export is consistent.
+- ZeroByte sends the result of each backup to the ntfy topic `homelab-backups`.
+
+## Restore Application Data
+
+> [!WARNING]
+> There is no record of a test of this procedure.
+
+1. Install restic and rclone on the node.
+2. Configure the rclone remote with the data from `secrets/rclone-conf.age`.
+3. Stop the containers that use the data.
+4. Restore the data to an empty directory:
    ```bash
-   restic -r rclone:gdrive:/homelab-backups restore latest --target /mnt/data
+   restic -r rclone:gdrive:/homelab-backups restore latest --target /mnt/data/restore
    ```
-4. Restart the affected containers via Dockhand.
+5. Examine the paths in the directory. A snapshot can contain the full path, for example `/mnt/data/restore/mnt/data`.
+6. Move the data to its correct location.
+7. Delete the empty directory `/mnt/data/restore`.
+8. Start the containers in Dockhand.
 
-### Recovering a VM
+## Restore a NixOS VM
 
-There are no VM image backups. To recover a NixOS VM:
+1. Do the procedure [Add a NixOS VM](deployment.md#add-a-nixos-vm). The node is already in the flake. Thus, in steps 4 and 5, only replace its host key in `secrets.nix`.
+2. Restore the application data.
 
-1. Clone the NixOS template in Proxmox (see [deployment.md](deployment.md#vm-templating--cloning)).
-2. Bootstrap it with `nixos-rebuild switch --flake .#<node-name>`; Comin takes over afterwards.
-3. If the VM uses secrets, add its new host key to `secrets.nix` and re-key Agenix.
-4. Restore the application data from Google Drive as described above.
+## Restore All Systems
 
-### Full Disaster Recovery
-
-In the event of total hardware failure:
-
-1. **Rebuild the hypervisor:** Install Proxmox on replacement hardware.
-2. **Recreate VMs:** Provision fresh baseline NixOS VMs.
-3. **Reapply NixOS configs:** Clone this repository, bootstrap each node with `nixos-rebuild switch --flake .#<node-name>`, and allow Comin to take over declarative management.
-4. **Restore application data:** Pull data from Google Drive using the Rclone/ZeroByte recovery procedure above.
-5. **Verify:** Confirm all services are running and data integrity is intact.
+1. Install Proxmox on the new hardware. See [proxmox-setup.md](proxmox-setup.md).
+2. Install a NixOS VM and [make the template](deployment.md#make-the-vm-template).
+3. Restore the NixOS VMs. Start with `infra-node`, because the other nodes use its services.
+4. Restore the application data.
+5. Make sure that all services operate and that the data is complete.
