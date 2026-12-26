@@ -25,6 +25,7 @@ in
     ../../common.nix
     ./hardware-configuration.nix
     ../../modules/intel-igpu.nix # UHD 770 from vault, for Jellyfin
+    ../../modules/nas-shares.nix # SMB shares
   ];
 
   # Bootloader (OVMF/UEFI)
