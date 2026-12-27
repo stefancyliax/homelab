@@ -201,6 +201,10 @@ in
     group = "kay";
     home = "/home/kay";
     hashedPassword = "!";
+    # Direct SSH access as kay with its dedicated key (separate from stefan's admin key)
+    openssh.authorizedKeys.keys = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEv48jeL9NhGVJcl+39fzcX4yfbjX3j192n/JDPFDddB kay@agent-node"
+    ];
     # User manager without a login: Hermes' gateway (a systemd user service) and cron, and
     # the agents' long-running processes
     linger = true;
