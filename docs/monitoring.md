@@ -42,7 +42,7 @@ Grafana connects to VictoriaMetrics as its primary Prometheus-compatible data so
 | NixOS Fleet Versions | VictoriaMetrics | Flake rollout across the Comin nodes: commit per node (latest or behind), Comin failures, pending reboots, NixOS release, nixpkgs revision and kernel, plus nodes per commit over time (`nixos_versions.json`) |
 | Proxmox Cluster | VictoriaMetrics | Hypervisor resource allocation and VM metrics (`proxmox.json`) |
 | Host Hardware | VictoriaMetrics | CPU usage, wall power draw, temperatures and fan speed of `vault`, `phil`, `nuc` and `gpu-worker`, one panel per metric (`proxmox_hardware.json`) |
-| Commute Time | VictoriaMetrics | Travel time and route distance to work and home from the Home Assistant travel time sensors, plus a 30-day heatmap per 15-minute slot. Needs the `marcusolsson-hourly-heatmap-panel` plugin, preinstalled through `GF_PLUGINS_PREINSTALL` (`commute_time.json`) |
+| Commute Time | VictoriaMetrics | Travel time and route distance to work and home from the Home Assistant travel time sensors, plus a 30-day heatmap per 15-minute slot. Queries convert `min_value` to seconds and use the `clocks` unit (`decimals: 1`) to show hours and minutes (`Xh:YYm`). Needs the `marcusolsson-hourly-heatmap-panel` plugin, preinstalled through `GF_PLUGINS_PREINSTALL` (`commute_time.json`) |
 | Homelab Logs | Loki | All logs from every node (systemd journal and Docker containers): volume per host, error and warning counts, and a searchable log stream. Filter by source, host, unit, container, level (Loki's `detected_level`) or a regex (`logs.json`) |
 
 ### Loki & Alloy
