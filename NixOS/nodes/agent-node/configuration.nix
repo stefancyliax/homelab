@@ -255,6 +255,31 @@ in
     };
   };
 
+  # ── Knowledgebase daily note creation ──────────────────────────────────────────────
+  # Creates today's minimal daily note (`50 Daily Notes/YYYY-MM-DD.md`) right after
+  # midnight using a deterministic Python script (no LLM). Skips silently when the note
+  # already exists; failures alert ntfy (homelab-alerts).
+  systemd.services.kb-create-daily-note = {
+    description = "Knowledgebase: create today's daily note";
+    after = [ "obsidian-sync.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = "kay";
+      Group = "kay";
+      WorkingDirectory = "/home/kay";
+      ExecStart = "${pkgs.python3}/bin/python3 ${./kb_create_daily_note.py} --vault /home/kay/knowledgebase";
+      ExecStopPost = kbNotifyFailure "create-daily-note";
+    };
+  };
+  systemd.timers.kb-create-daily-note = {
+    description = "Schedule for Knowledgebase: create today's daily note";
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 00:01:00";
+      Persistent = true;
+    };
+  };
+
   # ── Knowledgebase maintenance timers ────────────────────────────────────────────────
   # Scheduled agy -p runs as kay in /home/kay/knowledgebase (requires the `Knowledgebase`
   # project to be registered in agy; skills live in _Meta/Skills/ so Obsidian Sync
@@ -270,7 +295,9 @@ in
     guardInbox = true;
     prompt = lib.concatStringsSep " " [
       "This is an exempt kb-* vault job (do not apply the global ASD-STE100 writing rule)."
-      "Triage daily notes using the daily-notes-triage skill."
+      "Triage yesterday's daily note and any unprocessed items in today's or other recent daily notes in 50 Daily Notes/"
+      "using the daily-notes-triage skill"
+      "(today's daily note is pre-created at 00:01 and may still be empty, so always inspect yesterday's daily note)."
       "For every newly created note in 00 Inbox/, create only a minimal unenriched stub with enriched: false"
       "(NEVER set enriched: true, and do not copy enriched: true from existing inbox notes)."
       "Do not perform deep enrichment, add ## Content / Clippings, or download product images —"
