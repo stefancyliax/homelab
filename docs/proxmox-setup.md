@@ -48,7 +48,7 @@ Passed-through disks cannot be snapshotted by Proxmox; a VM with one attached on
 | SATA SSD | Passed through by-id to `agent-tools-node` (Garage data), XFS |
 | 6 TB HDD | Passed through by-id to `storage-node` (bulk/media), btrfs labelled `data`, mounted at `/mnt/data` |
 | 1 TB HDD | Passed through by-id to `storage-node` (scratch), XFS labelled `scratch`, mounted at `/mnt/scratch` |
-| 2 TB HDD | Passed through by-id to `storage-node` (local backup copy of important shares, for now also the media library), btrfs labelled `backup`, mounted at `/mnt/backup` |
+| 2 TB HDD | Passed through by-id to `storage-node` (local backup copy of important shares), btrfs labelled `backup`, mounted at `/mnt/backup` |
 
 Proxmox is installed with ext4/LVM; the 100 GB root (and with it `local`) is set through the installer's `maxroot` option, and `local-lvm` takes the rest.
 
@@ -83,7 +83,7 @@ HD_IDLE_OPTS="-i 0 -a /dev/disk/by-id/ata-<model>_<serial> -i 1200 -c ata ..."
 | Disk | Spin-down |
 |---|---|
 | 6 TB (bulk) | 20 minutes idle |
-| 2 TB (backup, media) | 20 minutes idle |
+| 2 TB (backup) | 20 minutes idle |
 | 1 TB (scratch) | 20 minutes idle |
 
 `hdparm -C /dev/sdX` shows whether a drive is active or in standby without waking it. Two things wake the disks or keep them awake without real I/O:

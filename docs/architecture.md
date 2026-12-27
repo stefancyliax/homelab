@@ -24,7 +24,7 @@ Runs the control plane and the light application VMs. See [proxmox-setup.md](pro
 | RAM | 48 GB (32 GB + 16 GB) |
 | Storage | NVMe SSD (Proxmox and VM disks), SATA SSD (Garage data, passed through to `agent-tools-node`); HDDs: 6 TB, 2 TB, 1 TB (9 TB total, passed through to `storage-node`) |
 
-The NAS box: a standalone Proxmox host that holds the HDDs and runs the storage, media and compute-heavy VMs. The NAS shares themselves are 🔲 planned on the [`storage-node`](#storage-node-nixos-vm) VM, which already has the 6 TB, 2 TB and 1 TB disks. Not clustered with `phil` — see [proxmox-setup.md](proxmox-setup.md#multi-host-management).
+The NAS box: a standalone Proxmox host that holds the HDDs and runs the storage, media and compute-heavy VMs. The NAS shares run on the [`storage-node`](#storage-node-nixos-vm) VM, which has the 6 TB, 2 TB and 1 TB disks. Not clustered with `phil` — see [proxmox-setup.md](proxmox-setup.md#multi-host-management).
 
 ### GPU Worker (Physical Node)
 
@@ -162,15 +162,15 @@ The runner lives on `runner-node` on `vault`, declared in the flake (`services.g
 
 #### Storage Node (NixOS VM)
 
-**Status:** ✅ Running on `vault`, with Jellyfin, NextExplorer and the scanner service. The UHD 770 (see [proxmox-setup.md](proxmox-setup.md#igpu-passthrough)) and the 6 TB, 2 TB and 1 TB HDDs are passed through. 🔲 Planned: the Samba/NFS shares and BamBuddy.
+**Status:** ✅ Running on `vault`, with the Samba shares, Jellyfin, NextExplorer and the scanner service. The UHD 770 (see [proxmox-setup.md](proxmox-setup.md#igpu-passthrough)) and the 6 TB, 2 TB and 1 TB HDDs are passed through. 🔲 Planned: BamBuddy.
 
 Managed NixOS rather than Unraid: with a 6 TB + 2 TB + 1 TB set, any parity scheme (Unraid or SnapRAID) needs the 6 TB disk as parity and leaves only 3 TB usable, so Unraid's mixed-size array brings no benefit here.
 
 | Service | Type |
 |---|---|
-| Samba / NFS shares | Native NixOS service |
-| [Jellyfin](https://jellyfin.org/) | Docker Compose (`storage-stack`), QuickSync via the passed-through UHD 770. Reads `/mnt/backup/media` on the 2 TB disk for now |
-| [NextExplorer](https://github.com/nxzai/explorer) | Docker Compose (`storage-stack`), ✅ moved. Serves `/mnt/data` on the 6 TB disk |
+| Samba shares | Native NixOS service (`modules/nas-shares.nix`), ✅ running. See [services.md](services.md#file-sharing--ingestion) |
+| [Jellyfin](https://jellyfin.org/) | Docker Compose (`storage-stack`), QuickSync via the passed-through UHD 770. Reads `/mnt/data/media` on the 6 TB disk |
+| [NextExplorer](https://github.com/nxzai/explorer) | Docker Compose (`storage-stack`), ✅ moved. Serves `/mnt/data/shared` and `/mnt/data/media` on the 6 TB disk |
 | [BamBuddy](https://bambuddy.cool/index.html) | Docker Compose (`storage-stack`) |
 | Scanner service (HP ScanJet Pro 2600 f1) | Docker Compose (`storage-stack`), built from `storage-stack/scanner`. The scanner stands next to `vault` and is passed through by USB; scans are written to the `paperless-consume` share on `services-node`, mounted at `/mnt/paperless-consume` |
 
@@ -180,7 +180,7 @@ Disk roles (no parity; important shares are backed up instead, media is re-acqui
 |---|---|---|
 | 6 TB | Bulk storage: media and general shares, at `/mnt/data` (monthly scrub) | btrfs |
 | 1 TB | Scratch, at `/mnt/scratch` | XFS |
-| 2 TB | Local backup copy of the important shares, at `/mnt/backup` (monthly scrub). For now also holds the media library (`/mnt/backup/media`) | btrfs |
+| 2 TB | Local backup copy of the important shares, at `/mnt/backup` (monthly scrub). | btrfs |
 
 btrfs is used where there is no second copy on the same disk set: its checksums reveal which file went bad so it can be restored. XFS is what Garage recommends for its data directory, since Garage checksums its own data; the Garage SSD on `agent-tools-node` uses it too.
 

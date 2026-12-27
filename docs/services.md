@@ -16,7 +16,7 @@ Some services run on dedicated VMs or specialized hardware — these are noted b
 | Samba & WSDD | Native NixOS service (`services-node`) | ✅ Functional |
 | [Jellyfin](https://jellyfin.org/) | Docker Compose (`storage-stack`, `storage-node` on `vault`) | ✅ Running |
 | [Frigate](https://frigate.video/) | Docker Compose (`frigate-stack`, `frigate-node` on `phil`) | 🔲 Planned |
-| NAS shares (Samba/NFS) | Native NixOS service (`storage-node`) | 🔲 Planned |
+| NAS shares (Samba) | Native NixOS service (`storage-node`) | ✅ Running |
 | [Garage](https://garagehq.deuxfleurs.fr/) S3 | Native NixOS service (`agent-tools-node`) | ✅ Running |
 | Artifact hosting (Claude/Gemini) | Garage website bucket (`agent-tools-node`) + Caddy route | ✅ Running |
 | [Proxmox Datacenter Manager](https://pdm.proxmox.com/docs/) | Appliance VM (`phil`) | ✅ Running |
@@ -64,6 +64,18 @@ Several application workloads are supported by dedicated background containers:
 The `services-node` runs declarative **Samba (SMB)** and **WSDD** services to expose ingestion directories directly to local network clients (macOS, Windows, mobile):
 - **`paperless-consume`**: Mounted to `/home/stefan/paperless-consume`, automatically ingested by Paperless-ngx. `storage-node` mounts this share at `/mnt/paperless-consume` as the output directory of the scanner service.
 - **`grimmory-bookdrop`**: Mounted to `/mnt/data/grimmory/bookdrop`, for dropping digital books directly into Grimmory.
+
+The general file shares are on `storage-node` (`10.1.23.65`), declared in `NixOS/modules/nas-shares.nix` and announced over mDNS. Every share needs a login:
+
+| Share | Access | Path |
+|---|---|---|
+| `<username>` | Private, only that user | `/mnt/data/users/<username>` |
+| `shared` | `family` group, read and write | `/mnt/data/shared` |
+| `media` | `family` group read-only, `stefan` writes | `/mnt/data/media` |
+| `ha-backups` | Only `homeassistant` | `/mnt/data/ha-backups` |
+| `scratch` | Only `stefan`; not backed up | `/mnt/scratch` |
+
+SMB only, no NFS: it works on macOS, Linux, Windows and Android and has a login per user. To add a person, add them to `people` in the module, deploy, then set their share password once on the node with `sudo smbpasswd -a <username>`. NextExplorer reads the disk directly, bypassing the Samba logins, so it only gets `shared` and `media`.
 
 ### Paperless AI Integrations
 

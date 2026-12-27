@@ -41,8 +41,8 @@ in
     after = [ "mnt-data.mount" "mnt-backup.mount" ];
   };
 
-  # Data root served by NextExplorer, and the backup disk, which for now also holds the
-  # media library Jellyfin reads.
+  # Mount points of the three HDDs. The share folders on /mnt/data are created by
+  # modules/nas-shares.nix.
   systemd.tmpfiles.rules = [
     "d /mnt/data 0755 stefan users -"
     "d /mnt/backup 0755 stefan users -"

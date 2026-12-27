@@ -13,9 +13,10 @@ services:
       - nextexplorer_config:/config
       - nextexplorer_cache:/cache
       # Each /mnt/<Label> mount becomes a top-level volume in the UI
-      - /mnt/data:/mnt/Files
-      # Jellyfin's media library, on the 2 TB disk for now (see the jellyfin service)
-      - /mnt/backup/media:/mnt/Media
+      # Only the common folders: NextExplorer reads the disk directly, so the Samba logins
+      # that protect the private folders in /mnt/data/users don't apply here
+      - /mnt/data/shared:/mnt/Files
+      - /mnt/data/media:/mnt/Media
     environment:
       - NODE_ENV=production
       - PUBLIC_URL=https://nextexplorer.home.stefancyliax.de
@@ -40,8 +41,8 @@ services:
     volumes:
       - jellyfin_config:/config
       - jellyfin_cache:/cache
-      # Media library, on the 2 TB disk for now; moving it later only changes the host path
-      - /mnt/backup/media:/media:ro
+      # Media library on the 6 TB disk, also offered as the `media` share
+      - /mnt/data/media:/media:ro
     environment:
       - JELLYFIN_PublishedServerUrl=https://jellyfin.home.stefancyliax.de
 
