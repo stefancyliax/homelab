@@ -14,12 +14,11 @@ let
   agent-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGWjCs8EFuAJTflQqVl91Noi7r/AtPasD70vd9yx2Toh";
   storage-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEOJWfTUuyHHOb6AHYpTLj6tJ9dzGLFMzTgslK5Fdr5C";
   agent-tools-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN8/bila9Zj1kB1204Jv72H/bX+9j6j/6xr71+bgJ1h4";
-  work-tools-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMalIA//5lvQBFDWIWVf7jbKmvf0DKpwPhxC+qIXwoHI";
   frigate-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrdRmrQ21s1wYCd/PmvPa5HqfEASqkyE6MB2sCGRBxh";
   # Kept out of `systems` like the runner: only needs the Comin PAT.
   nuc = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIbdbrcniZxx/XIZXm0NzZnd+ard2In1X7pZ4RnQkU7C";
 
-  systems = [ infra-node services-node gpu-worker storage-node agent-tools-node work-tools-node frigate-node ];
+  systems = [ infra-node services-node gpu-worker storage-node agent-tools-node frigate-node ];
 in
 {
   # How this works: The hawser token can be decrypted by Stefan and (eventually) the nodes that run Hawser.

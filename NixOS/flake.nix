@@ -107,14 +107,6 @@
         ];
       };
 
-      "work-tools-node" = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
-        modules = baseModules ++ [
-          ./nodes/work-tools-node/configuration.nix
-          ./modules/hawser.nix
-        ];
-      };
-
       "frigate-node" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = baseModules ++ [

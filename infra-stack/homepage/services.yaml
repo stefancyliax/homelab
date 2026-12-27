@@ -94,14 +94,6 @@
         href: https://browser.home.stefancyliax.de
         icon: google-chrome
         description: Shared Headed Chromium for AI Agents
-    - Hindsight:
-        href: https://hindsight.home.stefancyliax.de
-        icon: network
-        description: Biomimetic Memory for AI Agents
-    - Hindsight (Work):
-        href: https://hindsight-work.home.stefancyliax.de
-        icon: network
-        description: Biomimetic Memory for AI Agents (work instance)
     - Matrix:
         href: https://matrix.home.stefancyliax.de/_matrix/client/versions
         icon: matrix

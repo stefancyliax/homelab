@@ -9,7 +9,7 @@ This document describes the backup strategy for the homelab — how data is back
 | This repository | GitHub | The Git repo is the source of truth for all NixOS configs, Docker Compose files, and documentation. Inherently backed up by being hosted on GitHub. |
 | Obsidian vault (`Knowledgebase`) | `kb-git-backup` (`agent-node`) → GitHub | Daily 04:00 systemd timer on `agent-node` mirrors `/home/kay/knowledgebase` into a dedicated clone and pushes `backup YYYY-MM-DD` to `stefancyliax/knowledgebase` via a repo-scoped deploy key (`secrets/kb-backup-deploy-key.age`), preserving `.obsidian/` and `.gitignore` on GitHub. |
 | Application volumes on `services-node` | ZeroByte → Google Drive | Databases and bind mounts under `/mnt/data`, such as the Paperless data. |
-| Application volumes on `vault` | Not backed up | Hindsight, Synapse, Executor and Garage on `agent-tools-node`, and the other guests on `vault`. 🔲 Planned, see the to-do in the [README](../README.md#implementation-1). |
+| Application volumes on `vault` | Not backed up | Synapse, Executor and Garage on `agent-tools-node`, and the other guests on `vault`. 🔲 Planned, see the to-do in the [README](../README.md#implementation-1). |
 | Proxmox host config | Manual | Network interfaces, storage definitions, `/etc/pve` backups. |
 | Full VM images | Not backed up | NixOS VMs are rebuilt from this repository; only their data is backed up. See [Local Backups](#local-backups). |
 | NAS shares | Local copy + cloud (planned) | See [NAS Data](#nas-data--planned). |

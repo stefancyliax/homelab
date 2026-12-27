@@ -127,7 +127,7 @@ sudo wget -O /var/lib/models/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf \
 
 **Adding more models:** Edit `modules/llama-swap.nix` and add entries to `settings.models`. llama-swap will automatically swap between them on demand — only one model is loaded at a time (unless a `matrix` is defined).
 
-**Integration:** Services such as Paperless-GPT and Hindsight can connect to this instance's API at `http://<gpu-worker-ip>:8080`.
+**Integration:** Services such as Paperless-GPT can connect to this instance's API at `http://<gpu-worker-ip>:8080`.
 
 ### System Tools
 

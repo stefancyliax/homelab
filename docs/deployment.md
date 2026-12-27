@@ -115,8 +115,7 @@ The application stacks are split across VMs to prevent monolithic failures:
 - **`infra-stack/`** → Infrastructure Node — foundational services (ZeroByte, Homepage, monitoring).
 - **`services-stack/`** → Services Node — user-facing applications (Paperless, Grimmory, etc.).
 - **`storage-stack/`** → Storage Node on `vault` — NextExplorer, Jellyfin, scanner service. 🔲 Planned: BamBuddy.
-- **`agent-tools-stack/`** → Agent Tools Node on `vault` — Hindsight with its embedding service (EmbeddingGemma 2) and extraction SLM (Gemma 4 E2B), Speaches (STT), Synapse, Executor, and the shared Agent Browser (Chromium + Playwright MCP). 🔲 Planned: pilot.
-- **`work-tools-stack/`** → Work Tools Node on `phil` — Hindsight (work instance).
+- **`agent-tools-stack/`** → Agent Tools Node on `vault` — Speaches (STT), Synapse, Executor, and the shared Agent Browser (Chromium + Playwright MCP). 🔲 Planned: pilot.
 - **`frigate-stack/`** → Frigate Node on `phil` — empty so far. 🔲 Planned: Frigate.
 
 See [architecture.md](architecture.md) for the full service-to-node mapping.
@@ -136,7 +135,6 @@ A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner in
 - **`dockhand-services.yml`**: Triggers the Dockhand webhook for `services-stack` changes (`docker-compose.yml`).
 - **`dockhand-paperless.yml`**: Triggers the Dockhand webhook for `services-stack/paperless.compose.yml` changes.
 - **`dockhand-storage.yml`**: Triggers the Dockhand webhook for `storage-stack` changes (`docker-compose.yml`).
-- **`dockhand-work-tools.yml`**: Triggers the Dockhand webhook for `work-tools-stack` changes (`docker-compose.yml`).
 - **`dockhand-frigate.yml`**: Triggers the Dockhand webhook for `frigate-stack` changes (`docker-compose.yml`).
 - **`dockhand-agent-tools.yml`**: Triggers the Dockhand webhook for `agent-tools-stack` changes (`docker-compose.yml`).
 - **`nixos-check.yml`**: Evaluates every node (`NixOS/check-nodes.sh`, one node per process to stay within the runner's memory) on pushes and pull requests to `NixOS/**`, sending high-priority failure notifications to ntfy.
@@ -365,10 +363,6 @@ Mark the service as enrolled in the table below.
 | ZeroByte | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Provider registered in the UI (Settings → Organization → Single Sign-On), provider ID `authelia`. Needs `BASE_URL` on HTTPS and Authelia in `TRUSTED_ORIGINS`; `client_secret_basic`, PKCE |
 | Grimmory | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
 | NextExplorer | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OIDC support |
-| Hindsight UI | ❌ None | ✅ Enrolled | Reverse proxy | Protected via Authelia forward_auth |
-| Hindsight API | ❌ None | ⏭️ Skip | — | API-only, unprotected on private network |
-| Hindsight UI (work) | ❌ None | ✅ Enrolled | Reverse proxy | Protected via Authelia forward_auth |
-| Hindsight API (work) | ❌ None | ⏭️ Skip | — | API-only, unprotected on private network |
 | Speaches | ❌ None | ⏭️ Skip | — | API-only, UI disabled |
 | Executor | ✅ Native | ✅ Enrolled | OAuth2/OIDC | `SSO_*` env, callback `/api/auth/callback/sso`, `client_secret_post`, PKCE. Restricted to `admins` (`admins_only` policy), because Executor creates a member account for everyone Authelia lets through. An existing password account has to connect SSO once on its Security page, and the emails must match. Password login can't be turned off. Agents use bearer tokens, not SSO |
 | Artifact hosting | ❌ None | ⏭️ Skip | — | Deliberately open on LAN/Tailscale; static pages served by Garage |

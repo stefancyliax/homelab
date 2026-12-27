@@ -29,118 +29,6 @@ services:
       retries: 3
       start_period: 10m
 
-  hindsight:
-    image: ghcr.io/vectorize-io/hindsight:latest
-    container_name: hindsight
-    restart: unless-stopped
-    ports:
-      - "8888:8888"
-      - "9999:9999"
-    environment:
-      - HINDSIGHT_API_WORKER_ID=hindsight-prod
-      - HINDSIGHT_API_LLM_PROVIDER=openai
-      - HINDSIGHT_API_LLM_BASE_URL=http://100.90.253.20:8080/v1
-      - HINDSIGHT_API_LLM_API_KEY=sk-dummy-key
-      - HINDSIGHT_API_LLM_MODEL=qwen3.6-35b
-      # Retain and consolidation run in the background, so they use the CPU model on this
-      # VM and keep working while the gpu-worker sleeps. Reflect stays on the gpu-worker.
-      - HINDSIGHT_API_RETAIN_LLM_BASE_URL=http://hindsight-llm:8080/v1
-      - HINDSIGHT_API_RETAIN_LLM_MODEL=gemma-4-e2b-it
-      - HINDSIGHT_API_RETAIN_LLM_MAX_CONCURRENT=1
-      # The model serves one request at a time, so the timeout includes waiting for its slot
-      - HINDSIGHT_API_RETAIN_LLM_TIMEOUT=1800
-      - HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS=8192
-      - HINDSIGHT_API_CONSOLIDATION_LLM_BASE_URL=http://hindsight-llm:8080/v1
-      - HINDSIGHT_API_CONSOLIDATION_LLM_MODEL=gemma-4-e2b-it
-      - HINDSIGHT_API_CONSOLIDATION_LLM_MAX_CONCURRENT=1
-      - HINDSIGHT_API_CONSOLIDATION_LLM_TIMEOUT=1800
-      # Keep consolidation prompts short, so new memories don't wait long for the model's slot.
-      # Each fact in a batch adds up to 4096 tokens of source facts (default batch: 8 facts).
-      - HINDSIGHT_API_CONSOLIDATION_LLM_BATCH_SIZE=4
-      # EmbeddingGemma 2 (768 dimensions). The prefixes are the task instructions the model
-      # was trained with; the model and dimension cannot change once memories are stored.
-      - HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai
-      - HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL=http://hindsight-embeddings:8080/v1
-      - HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY=sk-dummy-key
-      - HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL=embeddinggemma-2
-      - "HINDSIGHT_API_EMBEDDINGS_QUERY_PREFIX=task: search result | query: "
-      - "HINDSIGHT_API_EMBEDDINGS_PASSAGE_PREFIX=title: none | text: "
-      - HINDSIGHT_API_EMBEDDINGS_MAX_INPUT_TOKENS=2048
-      - HINDSIGHT_CP_DATAPLANE_API_URL=https://hindsight-api.home.stefancyliax.de
-    volumes:
-      - hindsight_data:/home/hindsight/.pg0
-    depends_on:
-      hindsight-llm:
-        condition: service_healthy
-      hindsight-embeddings:
-        condition: service_healthy
-
-  # Extraction SLM for Hindsight, CPU only. Downloads the GGUF (~3.5 GB) on first start.
-  # Published so the work instance on work-tools-node can use it too.
-  hindsight-llm:
-    # Pinned: needs b13642 or another build after 2026-11-03, which reads Gemma 4 E2B prompts
-    # much faster (ggml-org/llama.cpp PR 31356). Upgrade by bumping the tag.
-    image: ghcr.io/ggml-org/llama.cpp:server-b13642
-    container_name: hindsight-llm
-    restart: unless-stopped
-    ports:
-      - "8081:8080"
-    environment:
-      LLAMA_ARG_HOST: 0.0.0.0
-      LLAMA_ARG_PORT: "8080"
-      LLAMA_ARG_HF_REPO: bartowski/google_gemma-4-E2B-it-GGUF
-      LLAMA_ARG_HF_FILE: google_gemma-4-E2B-it-Q4_K_M.gguf
-      LLAMA_ARG_ALIAS: gemma-4-e2b-it
-      LLAMA_ARG_CTX_SIZE: "32768"
-      LLAMA_ARG_FLASH_ATTN: "on"
-      # f16 was tested and wrote about 20% slower on 16k-token prompts
-      LLAMA_ARG_CACHE_TYPE_K: "q8_0"
-      LLAMA_ARG_CACHE_TYPE_V: "q8_0"
-      LLAMA_ARG_THINK_BUDGET: "512"
-      LLAMA_ARG_N_PARALLEL: "1"
-      LLAMA_ARG_THREADS: "6"
-    volumes:
-      - llama_models:/root/.cache/huggingface
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      # Covers the model download on first start
-      start_period: 30m
-
-  # EmbeddingGemma 2 for Hindsight, OpenAI-compatible /v1/embeddings.
-  # Published so the work instance on work-tools-node can use it too.
-  hindsight-embeddings:
-    # Pinned to the same build as hindsight-llm. Before bumping the tag, check that the new build
-    # still returns the same vectors: the stored memories are searched against them.
-    image: ghcr.io/ggml-org/llama.cpp:server-b13642
-    container_name: hindsight-embeddings
-    restart: unless-stopped
-    ports:
-      - "8082:8080"
-    environment:
-      LLAMA_ARG_HOST: 0.0.0.0
-      LLAMA_ARG_PORT: "8080"
-      LLAMA_ARG_HF_REPO: unsloth/embeddinggemma-2-GGUF:Q8_0
-      LLAMA_ARG_ALIAS: embeddinggemma-2
-      LLAMA_ARG_EMBEDDINGS: "true"
-      LLAMA_ARG_POOLING: mean
-      # Each input has to fit in one physical batch, so the three sizes move together
-      LLAMA_ARG_CTX_SIZE: "2048"
-      LLAMA_ARG_BATCH: "2048"
-      LLAMA_ARG_UBATCH: "2048"
-      LLAMA_ARG_N_PARALLEL: "1"
-      LLAMA_ARG_THREADS: "2"
-    volumes:
-      - llama_models:/root/.cache/huggingface
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 10m
-
   # Matrix homeserver for chatting with the agents (Hermes). Private: registration and
   # federation off, reached over LAN/Tailscale only. The public config is the inline
   # `synapse_homeserver` config at the end of this file (Hawser can't bind-mount repo files);
@@ -276,8 +164,6 @@ services:
 
 volumes:
   speaches_hf_cache:
-  hindsight_data:
-  llama_models:
   synapse_data:
   synapse_db:
   executor_data:

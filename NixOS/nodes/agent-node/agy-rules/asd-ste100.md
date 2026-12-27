@@ -66,14 +66,14 @@ Use these canonical terms consistently across English and German outputs.
 
 - **Proxmox hosts:** `phil`, `vault`
 - **Physical NixOS nodes:** `gpu-worker`, `nuc`
-- **NixOS VMs:** `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `work-tools-node`, `runner-node`, `frigate-node`
+- **NixOS VMs:** `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `runner-node`, `frigate-node`
 - **Appliance VMs:** `HAOS` (Home Assistant Operating System), `PDM` (Proxmox Datacenter Manager)
 
 ### Stacks and Core Services
 
-- **Compose stacks:** `infra-stack`, `services-stack`, `storage-stack`, `agent-tools-stack`, `work-tools-stack`, `frigate-stack`
+- **Compose stacks:** `infra-stack`, `services-stack`, `storage-stack`, `agent-tools-stack`, `frigate-stack`
 - **GitOps and secrets:** `Comin` (pull-based NixOS deployment agent), `Dockhand` (Compose orchestrator), `Hawser` (remote Docker agent), `Agenix` (SSH-key secret encryption)
 - **Ingress and auth:** `Caddy` (reverse proxy and TLS), `Authelia` (SSO and `forward_auth`), `Tailscale` (VPN and subnet router on `infra-node`)
 - **Monitoring and alerts:** `VictoriaMetrics` (metrics database), `Grafana` (dashboards), `Loki` (log store), `Grafana Alloy` (log shipper), `cAdvisor` (container metrics), `ntfy` (push notifications)
-- **AI and agent tooling:** `agy` (Antigravity CLI), `kay` (shared agent user on `agent-node`), `Executor` (MCP gateway), `Hindsight` (agent memory), `Speaches` (speech-to-text API), `Synapse` (Matrix homeserver), `Garage` (S3 object store), `llama-swap` (LLM router on `gpu-worker`), `Agent Browser` (shared Chromium and Playwright MCP)
+- **AI and agent tooling:** `agy` (Antigravity CLI), `kay` (shared agent user on `agent-node`), `Executor` (MCP gateway), `Speaches` (speech-to-text API), `Synapse` (Matrix homeserver), `Garage` (S3 object store), `llama-swap` (LLM router on `gpu-worker`), `Agent Browser` (shared Chromium and Playwright MCP)
 - **Workflow metrics:** `Entropy` (`0–10` open-question score on issues and PRs), `Risk` (`0–10` on PRs and `1–10` on flake updates for merge breakage risk)

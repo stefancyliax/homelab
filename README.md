@@ -60,8 +60,7 @@ For full hardware specs, networking, and service placement details, see [docs/ar
 - [x] **Dozzle:** Evaluated and dropped — too little functionality to justify deployment.
 - [x] **Nemoclaw:** Decided against it; Hermes is the agent.
 - [ ] **GLM-OCR on `vault`:** Benchmark GLM-OCR on `vault`'s CPU (llama.cpp, quantized GGUF, a few real scans) to see whether it can serve as an always-on OCR backend for Paperless-GPT when the `gpu-worker` is off. The iGPU is reserved for Jellyfin, so CPU only. Runs as a temporary test in `vault`'s unallocated RAM, not as a planned resident of a VM.
-- [x] **Hindsight Local Models on `vault` (Embedding & SLM):** Both run as llama.cpp sidecars on `agent-tools-node` (see the two items under Implementation). Measured on the i5-12600K with 6 threads: Gemma 4 E2B generates about 17 tokens/s, so retaining a short note takes 46–81 s in the background; recall needs no LLM and answers instantly. The embedding sidecar uses about 0.7 GB RAM. Reflect stays on the `gpu-worker`. Not pursued unless recall quality gives a reason: calibrating `HINDSIGHT_API_SEMANTIC_LINK_MIN_SIMILARITY` (default 0.7), a multilingual reranker, and pinning the VM to P-cores.
-- [ ] **Hindsight SLM on `phil`'s iGPU:** Benchmark Gemma 4 E2B on the Iris Xe (llama.cpp with Vulkan, build b13642 or newer, flash attention off) in `frigate-node` and decide whether `hindsight-llm` should move there from `vault`'s CPU. Needs the [iGPU passthrough spike](#implementation-1) first. To beat on `vault`: reading 436 tokens/s at 4k and 289 tokens/s at 15k, writing 13 and 10.5 tokens/s; published Iris Xe results are about 1,170 and 20 tokens/s. Also check: about 6 GB of RAM free on `phil` for the VM, and whether long model runs delay Frigate's detection. The CPU setup stays as the fallback.
+- [x] **Hindsight (agent memory):** ~~Self-hosted memory for the agents, with its models on `vault`'s CPU.~~ Removed. Gemma 4 E2B kept `vault` busy for 6.6 hours per day (77 W instead of 29 W). Live session briefings needed `gpu-worker` (usually off) or a paid API. Repo documentation, agent skills, and the `Knowledgebase` vault hold this knowledge instead.
 - [x] **GLM-OCR VM Migration:** Ollama node deprecated — too slow for inference. GPU Worker now handles all OCR and tagging tasks via llama-swap.
 ### Implementation
 
@@ -74,7 +73,7 @@ For full hardware specs, networking, and service placement details, see [docs/ar
 - [x] **Paperless-GPT Native Parsing:** ~~Set up a secondary instance of `paperless-gpt` using `docling` as the backend for non-scanned/digital native documents (e.g., received via email).~~ Dropped — Paperless-ngx already extracts the text layer of digital documents itself.
 - [x] **Paperless Email Ingress:** Email fetching, accounts, and routing rules configured and functional in Paperless-ngx.
 - [x] **LLM Backend Migration (gpu-worker):** Migrated the `gpu-worker` from `ollama` to `llama-swap` as a native NixOS service with CUDA-accelerated `llama-cpp`. Initial model: Qwen3-VL-8B-Instruct (Q4_K_M). See [gpu-worker.md](docs/gpu-worker.md).
-- [ ] **Replace Qwen3.6 with Qwen4:** Replace `Qwen3.6-35B-A3B` (`qwen3.6-35b`) on the `gpu-worker` (`NixOS/modules/llama-swap.nix`, Hindsight reflect model in `agent-tools-stack/docker-compose.yml`, and [gpu-worker.md](docs/gpu-worker.md)) with Qwen4 (supersedes tuning Qwen3.6 GPU offload).
+- [ ] **Replace Qwen3.6 with Qwen4:** Replace `Qwen3.6-35B-A3B` (`qwen3.6-35b`) on the `gpu-worker` (`NixOS/modules/llama-swap.nix` and [gpu-worker.md](docs/gpu-worker.md)) with Qwen4 (supersedes tuning Qwen3.6 GPU offload).
 - [x] **LLM Backend Migration (ollama-node):** Deprecated. The `ollama-node` proved too slow for inference. All LLM tasks now handled by the `gpu-worker` via llama-swap.
 - [x] **Vision LLM Tuning:** Vision LLM parameters tuned and finalized.
 - [ ] **ComfyUI Deployment:** Deploy [ComfyUI](https://github.com/comfyanonymous/ComfyUI) on the `gpu-worker` for GPU-accelerated image generation workflows.
@@ -93,8 +92,6 @@ For full hardware specs, networking, and service placement details, see [docs/ar
     - [x] Verified after lockdown: `:9222` and `:8931` are closed on `10.1.23.12`, `agent-browser` works via Executor, and `https://browser.home.stefancyliax.de` loads the Selkies UI behind Authelia.
     - [x] Antigravity on `agent-node` (as `kay`) uses the browser through Executor.
     - [ ] Connect Hermes to Executor once it is set up on `agent-node`.
-- [x] **Host `google/embeddinggemma-2` for Hindsight:** `hindsight-embeddings` in the `agent-tools-stack` serves EmbeddingGemma 2 (Q8_0 GGUF, 768 dimensions) through llama.cpp's OpenAI-compatible `/v1/embeddings`, and both Hindsight instances use it via `HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai` (port 8082). This replaced the built-in `bge-small-en-v1.5` (384 dimensions, English only); the memory store was started fresh, because Hindsight cannot change the dimension of stored memories.
-- [x] **Host Extraction SLM on `vault` for Hindsight:** `hindsight-llm` in the `agent-tools-stack` runs Gemma 4 E2B (Q4_K_M) on llama.cpp with 6 threads, CPU only. Hindsight sends retain and consolidation to it, so background memory work no longer needs the `gpu-worker`; reflect stays on the `gpu-worker`. The work instance uses it for all LLM calls (port 8081).
 - [x] **ntfy Service Integrations:** Connect services to the self-hosted ntfy instance:
     - [x] ZeroByte backup notifications (configured via ZeroByte UI).
     - [x] Comin deployment notifications via `postDeploymentCommand` in `modules/comin.nix`.
@@ -135,7 +132,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [x] **Service distribution:** `storage-node` (was `nas-node`) holds the shares, Jellyfin, the scanner service, NextExplorer and BamBuddy. A new `agent-tools-node` on `vault` holds what the agents rely on: Hindsight, Parakeet, Open-WebUI, NocoDB, Garage, artifact hosting and pilot. A new `work-tools-node` on `phil` runs a separate Hindsight instance for work. See [architecture.md](docs/architecture.md#workload-placement).
 - [x] **Dropped services:** ESPHome as a standalone container, Stirling PDF, Tududi, Paperless-AI, Open-WebUI and NocoDB.
 - [x] **`vault` RAM reserve:** `vault` has 48 GB and keeps about 10 GB unallocated for experiments (originally 16 GB; the smaller reserve was accepted for the VM sizing below).
-- [ ] **VM sizing:** Allocate RAM and CPU per guest. `phil` runs fine at about 26 GB allocated. First draft for `vault` (38 GB of 48 GB): `storage-node` 6 GB (pinned by the passthrough), `runner-node` 6 GB, `agent-node` 12 GB (raised from 6 GB for the Hermes service and for building its package on the node), `agent-tools-node` 12 GB (raised from 10 GB for the Hindsight models), host 2 GB. That leaves 10 GB unallocated, accepted as the reserve. Estimates, to be checked against real use.
+- [ ] **VM sizing:** Allocate RAM and CPU per guest. `phil` runs fine at about 26 GB allocated. First draft for `vault` (38 GB of 48 GB): `storage-node` 6 GB (pinned by the passthrough), `runner-node` 6 GB, `agent-node` 12 GB (raised from 6 GB for the Hermes service and for building its package on the node), `agent-tools-node` 12 GB (raised from 10 GB for Hindsight; can likely shrink now), host 2 GB. That leaves 10 GB unallocated, accepted as the reserve. Estimates, to be checked against real use.
 - [x] **Garage data disk:** Garage moved from `storage-node` to `agent-tools-node` and gets the SATA SSD in `vault`, passed through whole (XFS, mounted by label `garage-data` at `/mnt/garage`). The 1 TB HDD stays with `storage-node` as scratch.
 #### Implementation
 
@@ -157,7 +154,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [x] 6 TB: the media still needed was copied to the 2 TB and verified, then the disk was wiped and formatted as one btrfs filesystem (`data`, `/mnt/data`). The media library has since moved back to the 6 TB (`/mnt/data/media`).
     - [x] 1 TB (WD10EACS): wiped the old encrypted backup and formatted as XFS (`scratch`, `/mnt/scratch`). SMART on 2026-10-18: PASSED, 34,172 power-on hours (~3.9 years), no reallocated, pending or uncorrectable sectors. Healthy but old; fit for scratch, not for anything important.
 - [ ] **NAS backups:** Local restic copy of the important shares on the 2 TB disk plus offsite via ZeroByte/restic; media stays unprotected by design.
-- [ ] **Backups for services on `vault`:** ZeroByte runs on `services-node` on `phil` and only covers `/mnt/data` there, so the guests on `vault` are not backed up. Go through every guest (`agent-tools-node` with Hindsight, Executor, Garage and Synapse's database and media; `storage-node`; `agent-node`; `runner-node`), decide which data is worth keeping, and set up a backup for it.
+- [ ] **Backups for services on `vault`:** ZeroByte runs on `services-node` on `phil` and only covers `/mnt/data` there, so the guests on `vault` are not backed up. Go through every guest (`agent-tools-node` with Executor, Garage and Synapse's database and media; `storage-node`; `agent-node`; `runner-node`), decide which data is worth keeping, and set up a backup for it.
 - [x] **HAOS backups:** Home Assistant's built-in backups go to the `ha-backups` share on `storage-node`, so they are covered without PBS. See [backup.md](docs/backup.md#home-assistant). The offsite copy comes with the NAS backups above.
 - [x] **`agent-tools-node` / `agent-tools-stack`:** NixOS VM on `vault`; add to the flake with Comin and Hawser and a `dockhand-agent-tools.yml` workflow. Move Hindsight, Parakeet, Open-WebUI and NocoDB over from the `services-stack` including their volumes, then repoint their Caddy routes, Homepage entries and the Hindsight URLs the agents use.
 - [x] **`work-tools-node` / `work-tools-stack`:** NixOS VM on `phil` with a second Hindsight instance for work, with its own Caddy routes and a `dockhand-work-tools.yml` workflow.
@@ -170,7 +167,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [x] **Scanner service:** The HP ScanJet Pro 2600 f1 container runs in the `storage-stack` on `storage-node` on `vault`, where the scanner physically stands. The scanner is passed through by USB (see [proxmox-setup.md](docs/proxmox-setup.md#usb-passthrough)); the container gets the whole `/dev/bus/usb` tree and writes to the `paperless-consume` share of `services-node`, which `storage-node` automounts at `/mnt/paperless-consume`. See [scanner/README.md](storage-stack/scanner/README.md).
 - [ ] **`frigate-node` / `frigate-stack`:** NixOS VM on `phil` with Iris Xe and the 512 GB SanDisk SSD passed through (SMART checked on 2026-10-09: no errors, about 3% wear; detach it from `services-node` first) and a NIC on the IoT VLAN; ballooning disabled; OpenVINO detector; 1–2 cameras with motion/event-based retention sized to the SSD; Home Assistant integration; ntfy `homelab-security`; Authelia forward_auth.
 - [x] **`agent-node` headless check:** Obsidian Sync has an official headless client (`obsidian-headless`); Antigravity runs as its terminal agent (`agy`) and is reached through Antigravity Remote Control.
-- [ ] **`agent-node`:** Headless NixOS VM on `vault` where Antigravity and Hermes run all the time as the shared user `kay`, reached through Antigravity Remote Control and Matrix. With the repos, the Obsidian vault (Obsidian Sync), Hindsight as memory and systemd timers for the maintenance flows. See [architecture.md](docs/architecture.md#agent-node-nixos-vm).
+- [ ] **`agent-node`:** Headless NixOS VM on `vault` where Antigravity and Hermes run all the time as the shared user `kay`, reached through Antigravity Remote Control and Matrix. With the repos, the Obsidian vault (Obsidian Sync) and systemd timers for the maintenance flows. See [architecture.md](docs/architecture.md#agent-node-nixos-vm).
     - [x] In the config: the `kay` user, `obsidian-headless` from `nixpkgs-claude`.
     - [x] Decided against Claude Code on this node; `claude-code` removed from `nodes/agent-node/configuration.nix`.
     - [ ] Hermes installed upstream as `kay` (`scripts/install.sh` into `~/.hermes`, not from Nix, so `hermes plugins install` and `hermes update` work), with its gateway as `kay`'s systemd user service (`hermes gateway install`). Nous Portal as provider.
@@ -199,8 +196,8 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
         - [x] Replaced `agy:*` status labels with native GitHub issue states (`Draft` for `Entropy > 0` / open questions → `Backlog` unassigned → `Todo` for `Entropy 0/10` → `In progress` while working → `In review` once PR opens → `Done` on merge), keeping only the `idea` label from Matrix capture.
     - [x] Weekly NixOS flake updater (`nixos-flake-updater`): declarative NixOS module (`modules/nixos-flake-updater.nix`), Python orchestrator (`updater.py`), and repo skill (`.agents/skills/homelab-flake-update/`) running every Sunday at 08:00 `Europe/Berlin` as `kay` on `agent-node`. Updates all `NixOS/flake.lock` inputs in a temporary detached worktree (retiring `.github/workflows/update-runner.yml`), evaluates all nodes via `./NixOS/check-nodes.sh` and per-node version/`config.warnings` snapshots, runs `agy` (`gemini-4-neon-high`) for homelab-specific breaking-change analysis and a `1–10` Risk score, opens/updates a rolling PR on `chore/flake-update` (still opening PRs flagged Risk `9–10` on eval failure), and notifies the `Homelab` Matrix room (with `ntfy` `homelab-alerts` on crashes).
         - [x] Run a manual smoke test (`sudo systemctl start nixos-flake-updater.service`) on `agent-node` after Comin deploys to verify the PR, CI check, and Matrix notification end-to-end.
-    - [x] Antigravity connected to Hindsight and, via Executor (`agent-browser`), to the shared Agent Browser on `agent-tools-node`.
-    - [ ] Connect Hermes to Hindsight and the shared Agent Browser.
+    - [x] Antigravity connected via Executor (`agent-browser`) to the shared Agent Browser on `agent-tools-node`.
+    - [ ] Connect Hermes to the shared Agent Browser.
     - [x] Food logging: moves from Hermes (Telegram, NocoDB) on `hermes-node` to Antigravity on Matrix, with monthly Markdown tables in the vault (`70 Food Log/YYYY-MM.md`) instead of a database. The only thing taken over from `hermes-node`; old entries are not migrated.
         - [x] `food-logging` skill and `food_log.py` in the vault (`_Meta/Skills/food-logging/`), `Food Tracker` room routed in `modules/agy-matrix-bridge.nix`.
         - [x] Test logging by text and voice, a correction in the thread, and a review.
@@ -211,6 +208,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [x] Restart ntfy for the new `base-url`; check the Matrix gateway endpoint.
     - [x] Phone: ntfy app on `ntfy.home.stefancyliax.de`, Element X (or Element) with ntfy as UnifiedPush distributor; check threads, push with the app closed, and a voice message.
 - [x] **Retire `hermes-node`:** Removed `hermes-node` from `NixOS/flake.nix`, `NixOS/secrets.nix`, `NixOS/nodes/hermes-node/`, and `NixOS/modules/syncthing.nix`, plus its Syncthing Caddy route and Homepage entries.
+- [x] **Retire `work-tools-node`:** Removed `work-tools-node` from `NixOS/flake.nix`, `NixOS/secrets.nix`, `NixOS/nodes/work-tools-node/`, `work-tools-stack/`, `.github/workflows/dockhand-work-tools.yml`, `infra-stack/victoriametrics/scrape.yml`, `NixOS/nodes/agent-node/agy-rules/asd-ste100.md`, and `.agents/skills/homelab-log-review/SKILL.md`. Delete the `work-tools-stack` entry in Dockhand if still present.
 - [x] **`nuc`:** Bare-metal NixOS node for development (i3-8109U, 16 GB), set up and functional on Ethernet (`10.1.23.5`) with Comin and Agenix. See [deployment.md](docs/deployment.md#provisioning-the-nuc).
     - [ ] Move `nuc` to Antigravity Remote Control (`herdr` removed from flake).
 - [ ] **Observability & ingress for new guests:** Scrape targets, Homepage entries and Caddy routes for `vault` and every new node.
@@ -270,7 +268,6 @@ homelab/
     ├── dockhand-services.yml
     ├── dockhand-paperless.yml
     ├── dockhand-storage.yml
-    ├── dockhand-work-tools.yml
     ├── dockhand-frigate.yml
     ├── dockhand-agent-tools.yml
     └── nixos-check.yml

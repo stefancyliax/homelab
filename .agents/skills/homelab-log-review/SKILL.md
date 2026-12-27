@@ -33,7 +33,7 @@ Use this skill for the daily homelab log review on `agent-node` and for interact
 Use `docs/architecture.md` as the source of truth if the fleet changes. Currently:
 
 - **Always-on nodes (expected to emit logs in every 24h window):**
-  - `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `work-tools-node`, `runner-node`, `frigate-node`
+  - `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `runner-node`, `frigate-node`
 - **Optionally offline nodes (zero logs = expected, NOT an alert):**
   - `gpu-worker` (powered on via Wake-on-LAN only when needed)
   - `nuc` (bare-metal dev workstation, may be off)
