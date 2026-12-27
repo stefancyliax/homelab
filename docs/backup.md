@@ -52,9 +52,19 @@ The HDDs in `storage-node` run without parity, so protection comes from copies:
 | Data | Protection |
 |---|---|
 | Important shares | Local copy on the 2 TB disk (restic) + offsite to Google Drive (ZeroByte/restic) |
-| Home Assistant backups | HAOS writes its built-in backups to a NAS share, which is treated as an important share |
+| Home Assistant backups | HAOS writes its built-in backups to the `ha-backups` share (✅ running), which is treated as an important share. See [Home Assistant](#home-assistant) |
 | Media | None — re-acquirable |
 | Garage (dev data) | None |
+
+### Home Assistant
+
+HAOS writes its automatic backups, encrypted, to the `ha-backups` share on `storage-node`. They include the settings, the recorder database and the add-ons.
+
+- **Network storage:** Settings → System → Storage, usage *Backup*, Samba/CIFS, server `10.1.23.65`, share `ha-backups`, user `homeassistant` (only has access to this share).
+- **Schedule, retention and locations:** Settings → System → Backups.
+- **Encryption key:** kept outside the homelab. Without it the backups can't be restored on a new installation.
+
+To recover, install HAOS, add the network storage again (or upload the backup file during onboarding), and restore the backup with the encryption key.
 
 ## Recovery Procedures
 

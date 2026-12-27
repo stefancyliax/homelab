@@ -150,7 +150,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [ ] **`storage-node` disks and shares:** Pass the 6 TB and 2 TB HDDs (btrfs) and the 1 TB (XFS) through by-id, then set up the Samba shares. All three disks are done: btrfs `backup` at `/mnt/backup` and `data` at `/mnt/data` (each with a monthly scrub), and XFS `scratch` at `/mnt/scratch`.
     - [x] Samba shares deployed (`NixOS/modules/nas-shares.nix`).
     - [x] Media library copied to the 6 TB disk (`/mnt/data/media`) and verified by checksum; Jellyfin and NextExplorer use it from there.
-    - [ ] Set the share passwords and connect the clients.
+    - [x] Set the share passwords and connect the clients.
     - [ ] Delete the old media copy on the 2 TB disk (`/mnt/backup/media`).
 - [x] **Data migration:** Inventory the existing data on the three HDDs and fix the shuffle order before any disk is reformatted.
     - [x] 2 TB (`sdc`, WD20EFRX): one XFS partition, empty apart from an empty `isos` folder (240 KB used). Free to reformat. SMART on 2026-10-18: PASSED, 22,827 power-on hours (~2.6 years), no reallocated, pending or uncorrectable sectors.
@@ -158,7 +158,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [x] 1 TB (WD10EACS): wiped the old encrypted backup and formatted as XFS (`scratch`, `/mnt/scratch`). SMART on 2026-10-18: PASSED, 34,172 power-on hours (~3.9 years), no reallocated, pending or uncorrectable sectors. Healthy but old; fit for scratch, not for anything important.
 - [ ] **NAS backups:** Local restic copy of the important shares on the 2 TB disk plus offsite via ZeroByte/restic; media stays unprotected by design.
 - [ ] **Backups for services on `vault`:** ZeroByte runs on `services-node` on `phil` and only covers `/mnt/data` there, so the guests on `vault` are not backed up. Go through every guest (`agent-tools-node` with Hindsight, Executor, Garage and Synapse's database and media; `storage-node`; `agent-node`; `runner-node`), decide which data is worth keeping, and set up a backup for it.
-- [ ] **HAOS backups:** Point Home Assistant's built-in backups at a NAS share so they are covered without PBS.
+- [x] **HAOS backups:** Home Assistant's built-in backups go to the `ha-backups` share on `storage-node`, so they are covered without PBS. See [backup.md](docs/backup.md#home-assistant). The offsite copy comes with the NAS backups above.
 - [x] **`agent-tools-node` / `agent-tools-stack`:** NixOS VM on `vault`; add to the flake with Comin and Hawser and a `dockhand-agent-tools.yml` workflow. Move Hindsight, Parakeet, Open-WebUI and NocoDB over from the `services-stack` including their volumes, then repoint their Caddy routes, Homepage entries and the Hindsight URLs the agents use.
 - [x] **`work-tools-node` / `work-tools-stack`:** NixOS VM on `phil` with a second Hindsight instance for work, with its own Caddy routes and a `dockhand-work-tools.yml` workflow.
 - [x] **Garage:** `services.garage` on `agent-tools-node` (single node, data on the passed-through SATA SSD, metadata on the VM disk, RPC secret via Agenix). Config is in `modules/garage.nix`.
