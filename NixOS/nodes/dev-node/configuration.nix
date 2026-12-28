@@ -1,0 +1,114 @@
+{ config, lib, pkgs, ... }:
+
+let
+  # Guarded by `pathExists` so flake evaluation and Comin keep working until
+  # `NixOS/secrets/dev-gh-hosts.age` is created with `agenix -e`.
+  devGhHostsSecret = ../../secrets/dev-gh-hosts.age;
+  hasDevGhHosts = builtins.pathExists devGhHostsSecret;
+  devGhHostsPath = "/home/stefan/.config/gh/hosts.yml";
+
+  # Declarative Open VSX extension not packaged in nixpkgs.
+  gitWorktreeManager = pkgs.vscode-utils.buildVscodeExtension {
+    pname = "jackiotyu-git-worktree-manager";
+    version = "3.34.2";
+    vscodeExtPublisher = "jackiotyu";
+    vscodeExtName = "git-worktree-manager";
+    vscodeExtUniqueId = "jackiotyu.git-worktree-manager";
+    src = pkgs.fetchurl {
+      url = "https://open-vsx.org/api/jackiotyu/git-worktree-manager/3.34.2/file/jackiotyu.git-worktree-manager-3.34.2.vsix";
+      sha256 = "ad912f307f3b9b91a00920cce7ab85aa3c16fa4098e389daaa6a94438b6bf0f7";
+    };
+  };
+
+  codeServerExtensions = [
+    pkgs.vscode-extensions.eamodio.gitlens
+    pkgs.vscode-extensions.mhutchie.git-graph
+    gitWorktreeManager
+  ];
+
+  codeServerExtensionsJson = pkgs.writeTextFile {
+    name = "code-server-extensions-json";
+    destination = "/share/vscode/extensions/extensions.json";
+    text = pkgs.vscode-utils.toExtensionJson codeServerExtensions;
+  };
+
+  codeServerExtensionsDir = pkgs.buildEnv {
+    name = "code-server-extensions";
+    paths = codeServerExtensions ++ [ codeServerExtensionsJson ];
+  };
+in
+{
+  imports = [
+    ../../common.nix
+    ./hardware-configuration.nix
+  ];
+
+  # Bootloader (OVMF/UEFI)
+  boot.loader.systemd-boot.enable = true;
+  boot.loader.efi.canTouchEfiVariables = true;
+
+  networking.hostName = "dev-node";
+
+  # No doc outputs in the system profile. Headless VM, and python311 from modules/hermes.nix
+  # pulls python3.11-doc, which is not in the binary cache and fails to build on 26.05.
+  documentation.doc.enable = false;
+
+  # Required by pkgs.vscode-extensions.mhutchie.git-graph.
+  nixpkgs.config.allowUnfree = true;
+
+  # Keep stefan's systemd user manager running without a login so `agy remote-control`
+  # stays online continuously.
+  users.users.stefan.linger = true;
+
+  # ── Antigravity (agy) ───────────────────────────────────────────────────────────────
+  # Installed upstream as stefan (`curl -fsSL https://antigravity.google/cli/install.sh | bash`,
+  # into ~/.local/bin/agy) so its built-in auto-updater stays current. Runs through nix-ld
+  # (modules/hermes.nix). Register Remote Control once as stefan:
+  #   agy remote-control start --name dev-node
+  environment.localBinInPath = true;
+
+  # ── Browser VS Code (code-server) ───────────────────────────────────────────────────
+  # Exposed only through Caddy on infra-node (10.1.23.184) behind Authelia forward_auth
+  # (group:admins), so code-server disables built-in auth and the firewall allows port 4444
+  # solely from infra-node.
+  services.code-server = {
+    enable = true;
+    user = "stefan";
+    group = "users";
+    host = "0.0.0.0";
+    port = 4444;
+    auth = "none";
+    userDataDir = "/home/stefan/.local/share/code-server";
+    extensionsDir = "${codeServerExtensionsDir}/share/vscode/extensions";
+    disableTelemetry = true;
+    disableUpdateCheck = true;
+    extraPackages = with pkgs; [
+      git
+      gh
+      openssh
+    ];
+    extraArguments = [ "/home/stefan/workspace" ];
+  };
+
+  networking.firewall.extraCommands = ''
+    iptables -A nixos-fw -p tcp --dport 4444 -s 10.1.23.184 -j nixos-fw-accept
+  '';
+
+  # Personal GitHub CLI credentials for stefan (encrypted with Agenix).
+  age.secrets = lib.optionalAttrs hasDevGhHosts {
+    dev-gh-hosts = {
+      file = devGhHostsSecret;
+      path = devGhHostsPath;
+      owner = "stefan";
+      group = "users";
+      mode = "0400";
+    };
+  };
+
+  # Ensure ~/.config/gh and ~/workspace exist and belong to stefan.
+  systemd.tmpfiles.rules = [
+    "d /home/stefan/.config 0700 stefan users -"
+    "d /home/stefan/.config/gh 0700 stefan users -"
+    "d /home/stefan/workspace 0755 stefan users -"
+  ];
+}

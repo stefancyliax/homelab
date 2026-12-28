@@ -203,6 +203,11 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
         - [x] `food-logging` skill and `food_log.py` in the vault (`_Meta/Skills/food-logging/`), `Food Tracker` room routed in `modules/agy-matrix-bridge.nix`.
         - [x] Test logging by text and voice, a correction in the thread, and a review.
     - [ ] Clean up after the move to `kay`: the old `hermes` user and `/var/lib/hermes`, and `stefan`'s `~/.aws`.
+- [ ] **`dev-node`:** Dedicated NixOS VM on `vault` (`6` vCPUs, `12 GB` RAM, `10.1.23.111`) running `agy` Remote Control and declarative `services.code-server` as `stefan`. See [architecture.md](docs/architecture.md#dev-node-dev-node-nixos-vm) and [deployment.md](docs/deployment.md#provisioning-dev-node).
+    - [x] In the repo: `NixOS/nodes/dev-node/` (`configuration.nix`, `hardware-configuration.nix`), `NixOS/flake.nix`, `services.code-server` with declarative extensions (`eamodio.gitlens`, `mhutchie.git-graph`, `jackiotyu.git-worktree-manager`), `infra-node`-only firewall rule, guarded `dev-gh-hosts.age` secret, `Caddy` route (`code.home.stefancyliax.de`), `Authelia` `group:admins` rule, Homepage tile, and `VictoriaMetrics` scrape targets.
+    - [ ] Clone the OVMF NixOS template to `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) and read its SSH host key.
+    - [ ] Add `dev-node` and `secrets/dev-gh-hosts.age` to `NixOS/secrets.nix`, run `agenix -r`, and encrypt `secrets/dev-gh-hosts.age`.
+    - [ ] Bootstrap `dev-node`, install `agy` upstream as `stefan`, register `agy remote-control start --name dev-node`, connect `Executor`, and verify `https://code.home.stefancyliax.de`.
 - [x] **Matrix homeserver:** Private Synapse (`server_name` `matrix.home.stefancyliax.de`) in the `agent-tools-stack` for chatting with Hermes and Antigravity (`agy`) in threads, push through ntfy (UnifiedPush). See [architecture.md](docs/architecture.md#matrix-homeserver).
     - [x] In the repo: `synapse` + `synapse-db` in the stack with `homeserver.yaml` as an inline Compose config, Caddy route, ntfy `base-url` on HTTPS, Homepage tile.
     - [x] `SYNAPSE_DB_PASSWORD` in the Dockhand stack env; `secrets.yaml` and signing key in the volume; accounts `stefan` and `hermes` (the `@agy` account is tracked under `agy-matrix-bridge` above).
@@ -245,6 +250,8 @@ homelab/
 │   │   ├── services-node/
 │   │   ├── gpu-worker/
 │   │   ├── runner-node/        # Self-hosted GitHub Actions runner
+│   │   ├── agent-node/         # Autonomous AI agents (kay)
+│   │   ├── dev-node/           # Personal dev VM (agy Remote Control + code-server)
 │   │   └── nuc/                # Physical Intel NUC, development (bare metal)
 │   ├── modules/            # Reusable NixOS modules (Dockhand, Hawser, Llama-swap)
 │   ├── secrets/            # Agenix-encrypted secret files (.age)

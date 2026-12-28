@@ -17,6 +17,11 @@ authentication_backend:
 access_control:
   default_policy: one_factor
   rules:
+    - domain: "code.home.stefancyliax.de"
+      policy: one_factor
+      subject: "group:admins"
+    - domain: "code.home.stefancyliax.de"
+      policy: deny
     - domain: "*.home.stefancyliax.de"
       policy: one_factor
 
