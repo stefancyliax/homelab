@@ -113,7 +113,7 @@ Guests are spread over two standalone Proxmox hosts. Each VM is isolated to sepa
 - **`phil`** — control plane and light apps: ingress, SSO, monitoring, Home Assistant, the `services-stack`. Also Frigate, because its iGPU is the stronger one for OpenVINO detection and it sits next to HAOS.
 - **`vault`** — anything that needs the HDDs, CPU for builds, or a device physically attached to it: NAS, Jellyfin, the scanner service, the GitHub runner, `agent-node`, `dev-node`, and `agent-tools-node` with the services the agents rely on (Speaches, Synapse, Garage and others).
 
-`phil` has 32 GB of RAM. `vault` has 48 GB; about 10 GB of that stay unallocated, because `vault` is also the box for trying things out.
+`phil` has 32 GB of RAM, and `vault` has 48 GB. Always-on VMs on `vault` allocate 44 GB: `agent-node` (12 GB), `dev-node` (12 GB), `agent-tools-node` (10 GB), `storage-node` (6 GB), and `runner-node` (4 GB). That leaves 4 GB unallocated before host overhead, which covers the 4 GB that `canary-node` uses during an on-demand test run.
 
 Each iGPU is passed through to exactly one VM, so Frigate (`phil`) and Jellyfin (`vault`) never compete for it.
 
