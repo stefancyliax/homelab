@@ -12,7 +12,7 @@ The NixOS configurations live in the `NixOS/` directory and are managed as a Nix
 
 ```
 NixOS/
-├── flake.nix       # Flake entry point, defines inputs (nixpkgs, colmena, agenix)
+├── flake.nix       # Flake entry point, defines inputs (nixpkgs, agenix, comin, ...)
 ├── flake.lock      # Pinned dependency versions
 ├── common.nix      # Shared base config (Tailscale, QEMU guest agent, base packages)
 ├── nodes/          # Per-node configurations
@@ -37,7 +37,7 @@ For nodes that are frequently offline (like the `gpu-worker`), a push model woul
 2. Fetches the latest flake updates automatically.
 3. Applies them without manual intervention.
 
-This cleanly decouples intermittent nodes from the rigid timeouts of centralized push deployments.
+This cleanly decouples intermittent nodes from the rigid timeouts of centralized push deployments. All nodes load `comin.overlays.default` and `comin.nixosModules.comin` through `baseModules` in `NixOS/flake.nix`.
 
 #### Why Migrate All Nodes to Comin?
 We are actively transitioning the entire cluster away from Colmena towards Comin for the following architectural benefits:

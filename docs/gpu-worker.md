@@ -125,7 +125,7 @@ sudo wget -O /var/lib/models/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf \
   "https://huggingface.co/Vastined/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-GGUF/resolve/main/NVIDIA-Nemotron-Nano-12B-v2-VL-BF16-mmproj.gguf"
 ```
 
-**Adding more models:** Edit `modules/llama-swap.nix` and add entries to `settings.models`. llama-swap will automatically swap between them on demand — only one model is loaded at a time (unless a `matrix` is defined).
+**Adding more models:** Add model entries under `settings.models` in `modules/llama-swap.nix`. `llama-swap` swaps models on demand and keeps one model loaded unless you define a `matrix`. The `nixpkgs-unstable` module runs `llama-swap -validate` during the build. Do not reuse a model ID or an existing alias in `aliases`.
 
 **Integration:** Services such as Paperless-GPT can connect to this instance's API at `http://<gpu-worker-ip>:8080`.
 

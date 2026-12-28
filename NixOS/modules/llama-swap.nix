@@ -75,16 +75,12 @@ in
         "mineru" = {
           cmd = "${llama-server} --port \${PORT} --model /var/lib/models/MinerU2.5-Pro-2604-1.2B.f16.gguf --mmproj /var/lib/models/MinerU2.5-Pro-2604-1.2B.mmproj-f16.gguf --n-gpu-layers 99 --ctx-size 16384";
           aliases = [
-            "mineru"
             "miner-u"
           ];
           ttl = 300;
         };
         "glm-ocr-cpu" = {
           cmd = "${llama-server} --port \${PORT} --model /var/lib/models/GLM-OCR-f16.gguf --mmproj /var/lib/models/mmproj-GLM-OCR-Q8_0.gguf --n-gpu-layers 0 --ctx-size 16384";
-          aliases = [
-            "glm-ocr-cpu"
-          ];
           ttl = 300;
         };
         "minicpm-v" = {
