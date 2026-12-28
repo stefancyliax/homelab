@@ -17,6 +17,11 @@ let
   frigate-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrdRmrQ21s1wYCd/PmvPa5HqfEASqkyE6MB2sCGRBxh";
   # Kept out of `systems` like the runner: only needs the Comin PAT.
   nuc = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIbdbrcniZxx/XIZXm0NzZnd+ard2In1X7pZ4RnQkU7C";
+  # Kept out of `systems`: on-demand canary VM on vault (VMID 104, 10.1.23.208).
+  # During bootstrap, replace with `cat /etc/ssh/ssh_host_ed25519_key.pub`, add `canary-node`
+  # to `secrets/github-pat.age`, uncomment the two dummy canary secrets below, and run
+  # `agenix -r` and `agenix -e`.
+  # canary-node = "ssh-ed25519 <PASTE_CANARY_NODE_HOST_KEY>";
 
   systems = [ infra-node services-node gpu-worker storage-node agent-tools-node frigate-node ];
 in
@@ -25,6 +30,9 @@ in
   "secrets/hawser-token.age".publicKeys = users ++ systems;
   "secrets/rclone-conf.age".publicKeys = users ++ [ services-node ];
   "secrets/garage-rpc-secret.age".publicKeys = users ++ [ agent-tools-node ];
+  # Dummy secrets for canary-node synthetic workloads (uncomment after adding `canary-node` host key above)
+  # "secrets/canary-secret.age".publicKeys = users ++ [ canary-node ];
+  # "secrets/canary-garage-rpc-secret.age".publicKeys = users ++ [ canary-node ];
   # Garage S3 write key of agent-node, as an AWS credentials file with a [garage] profile
   "secrets/garage-agent-node-key.age".publicKeys = users ++ [ agent-node nuc ];
   # Matrix access token (`MATRIX_ACCESS_TOKEN=...`) for the @agy capture bot on agent-node
