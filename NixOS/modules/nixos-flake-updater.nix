@@ -70,6 +70,12 @@ in
       AGY_BIN = "/home/kay/.local/bin/agy";
       AGY_MODEL = "gemini-4-neon-high";
       AGY_TIMEOUT = "15m";
+      AGY_CANARY_TIMEOUT = "25m";
+      CANARY_ENABLED = "true";
+      CANARY_BRANCH = "testing-canary-node";
+      CANARY_MAX_FIX_ATTEMPTS = "2";
+      CI_CHECK_NAME = "check";
+      CI_WAIT_TIMEOUT_SECONDS = "900";
       MATRIX_HOMESERVER = "http://10.1.23.12:8008";
       MATRIX_ROOM_ID = "!fQkrwlJLEGq6B-IqZpI5tiBrEGKKwyJvBY5HS5ISO7w";
     };

@@ -134,6 +134,14 @@
         ];
       };
 
+      # On-demand canary VM on vault (VMID 104, 10.1.23.208) for testing weekly flake updates
+      "canary-node" = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = baseModules ++ [
+          ./nodes/canary-node/configuration.nix
+        ];
+      };
+
     };
   };
 }

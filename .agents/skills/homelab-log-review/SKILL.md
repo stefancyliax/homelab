@@ -37,6 +37,7 @@ Use `docs/architecture.md` as the source of truth if the fleet changes. Currentl
 - **Optionally offline nodes (zero logs = expected, NOT an alert):**
   - `gpu-worker` (powered on via Wake-on-LAN only when needed)
   - `nuc` (bare-metal dev workstation, may be off)
+  - `canary-node` (on-demand VM on `vault`, powered on only during weekly flake update tests)
 
 ## Daily Review Workflow
 
