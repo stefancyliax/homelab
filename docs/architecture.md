@@ -104,15 +104,16 @@ Guests are spread over two standalone Proxmox hosts. Each VM is isolated to sepa
 | `runner-node` | `vault` | NixOS VM | ✅ Running |
 | `agent-node` | `vault` | NixOS VM | ✅ Running — supersedes retired `hermes-node` |
 | `agent-tools-node` | `vault` | NixOS VM | ✅ Running |
+| `dev-node` | `vault` | NixOS VM | 🔲 Configured — bootstrap pending |
 
 ### Workload Placement
 
 **Which host:**
 
 - **`phil`** — control plane and light apps: ingress, SSO, monitoring, Home Assistant, the `services-stack`. Also Frigate, because its iGPU is the stronger one for OpenVINO detection and it sits next to HAOS.
-- **`vault`** — anything that needs the HDDs, CPU for builds, or a device physically attached to it: NAS, Jellyfin, the scanner service, the GitHub runner, `agent-node`, and `agent-tools-node` with the services the agents rely on (Speaches, Synapse, Garage and others).
+- **`vault`** — anything that needs the HDDs, CPU for builds, or a device physically attached to it: NAS, Jellyfin, the scanner service, the GitHub runner, `agent-node`, `dev-node`, and `agent-tools-node` with the services the agents rely on (Speaches, Synapse, Garage and others).
 
-`phil` has 32 GB of RAM. `vault` has 48 GB; about 10 GB of that stay unallocated, because `vault` is also the box for trying things out.
+`phil` has 32 GB of RAM, and `vault` has 48 GB. Always-on VMs on `vault` allocate 44 GB: `agent-node` (12 GB), `dev-node` (12 GB), `agent-tools-node` (10 GB), `storage-node` (6 GB), and `runner-node` (4 GB). That leaves 4 GB unallocated before host overhead, which covers the 4 GB that `canary-node` uses during an on-demand test run.
 
 Each iGPU is passed through to exactly one VM, so Frigate (`phil`) and Jellyfin (`vault`) never compete for it.
 
@@ -323,6 +324,21 @@ Both run as one shared user, `kay`, so they work on the same repo checkouts and 
 | Browser | ✅ Shared headed Chromium on [`agent-tools-node`](#agent-browser), reached by the agents (Hermes once it is set up) through Executor's `agent-browser` app (no unauthenticated CDP/MCP ports on the LAN), with human takeover at `https://browser.home.stefancyliax.de` |
 | Automatic maintenance flows | `agent-node` runs scheduled maintenance jobs as `kay`. `kb-create-daily-note` runs daily at 00:01 (`Persistent = true`) via `nodes/agent-node/kb_create_daily_note.py`. It writes `50 Daily Notes/YYYY-MM-DD.md` with the minimal header and skips silently if the file exists. `kb-triage-daily-notes` runs daily at 02:00 via `agy -p` (`gemini-helium-medium`, `--project Knowledgebase`). It triages yesterday's note plus unprocessed items in recent daily notes, creates unenriched `00 Inbox/` stubs with `enriched: false`, and runs `_Meta/Scripts/sanitize_inbox.py`. The wrapper `nodes/agent-node/kb_triage_guard.py` resets premature `enriched: true` on new `00 Inbox/` notes and logs a warning. `kb-enrich-my-inbox` runs daily at 03:00 via `agy -p` (`gemini-helium-medium`). It runs `inbox-enricher`, `product-enricher`, and `_Meta/Scripts/download_image.py`, and sets `cover` on unenriched `00 Inbox/` items. `kb-git-backup` runs daily at 04:00 and mirrors `/home/kay/knowledgebase` into `/home/kay/.local/state/kb-git-backup/repo` (excluding `.obsidian/`, `.gitignore`, and `.agents/`). It pushes `backup YYYY-MM-DD` to `stefancyliax/knowledgebase` using the deploy key in `secrets/kb-backup-deploy-key.age`. `kb-vault-health-check` runs every Sunday at 06:00 via `agy -p` (`gemini-helium-medium`, `--project Knowledgebase`). `homelab-log-review` runs daily at 07:00 via `modules/homelab-log-review.nix` and `.agents/skills/homelab-log-review/` (`gemini-4-neon-medium`, read-only in `/home/kay/workspace/homelab`). It queries `Loki` through `Executor`'s `homelab-logs` app with 7-day novelty detection and manages a 90-day baseline via `homelab-log-baseline` in `/home/kay/.local/state/homelab-log-review`. It posts an English report or heartbeat to `Homelab Logs` and hands thread replies off to `agy-matrix-bridge`. `nixos-flake-updater` runs every Sunday at 08:00 via `modules/nixos-flake-updater.nix` and `.agents/skills/homelab-flake-update/`. It updates `NixOS/flake.lock` and opens a `chore/flake-update` PR with breaking-change notes and a `1–10` `Risk` score. `Grafana Alloy` ships logs from `journald` to `Loki`, and failed jobs send alerts to `ntfy` (`homelab-alerts`). Hermes also runs its own cron |
 | Artifact publishing | ✅ Garage write key from Agenix, linked as `/home/kay/.aws/credentials` (profile `garage`); the agents upload with the `publish-s3` skill. Other AWS profiles on this node have to go into the same secret |
+
+#### Dev Node (`dev-node`, NixOS VM)
+
+**Status:** 🔲 Configured on `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`), pending VM clone and bootstrap.
+
+`dev-node` hosts a personal always-on development workspace for `stefan`. It stays separate from `agent-node` so `stefan` can run mobile sessions and commit personally. `Comin` manages the node declaratively, without `Hawser`.
+
+| Component | Notes |
+|---|---|
+| User & workspace | Runs as `stefan` with `linger = true` and default workspace `/home/stefan/workspace`. `NixOS/modules/hermes.nix` provides `nix-ld` and the development toolchain. |
+| GitHub auth | `Agenix` deploys `stefan`'s personal GitHub PAT (`secrets/dev-gh-hosts.age`) to `/home/stefan/.config/gh/hosts.yml`. A `builtins.pathExists` guard keeps evaluation green before encryption. |
+| Antigravity (`agy`) | Install `agy` upstream as `stefan` into `/home/stefan/.local/bin/agy` (`environment.localBinInPath = true`). Register `agy remote-control start --name dev-node` as a systemd user service and connect `Executor` (`https://executor.home.stefancyliax.de/org/<org>/mcp`). |
+| Browser VS Code (`code-server`) | Declarative NixOS `services.code-server` on port `4444` opens `/home/stefan/workspace` with `auth = "none"`. NixOS bundles `eamodio.gitlens`, `mhutchie.git-graph`, and `jackiotyu.git-worktree-manager` (fetched from Open VSX). |
+| Ingress, SSO & firewall | `Caddy` on `infra-node` proxies `code.home.stefancyliax.de` to `10.1.23.111:4444` behind `Authelia` `forward_auth`. `Authelia` enforces `two_factor` for `group:admins` on `code.home.stefancyliax.de`. The `dev-node` firewall accepts port `4444` only from `10.1.23.184`. |
+| Monitoring & logs | `VictoriaMetrics` scrapes `comin`, `node_exporter`, `docker_daemon`, and `cadvisor` on `10.1.23.111`. `Grafana Alloy` ships logs from `journald` and Docker to `Loki`. |
 
 #### Proxmox Datacenter Manager (VM)
 

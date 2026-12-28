@@ -229,6 +229,35 @@ cd NixOS
 nix flake update nixpkgs-claude
 ```
 
+### Provisioning `dev-node`
+
+`dev-node` runs on `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) as a clone of the OVMF NixOS template. Follow these steps to bring `dev-node` online:
+
+1. Full-clone the OVMF NixOS template and migrate the clone to `vault` via `PDM`.
+2. Assign `6` vCPUs, `12 GB` RAM, and static IP `10.1.23.111` (DHCP reservation in Unifi).
+3. Boot `dev-node` and read its SSH host key:
+   ```bash
+   cat /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+4. Add the `dev-node` key to `NixOS/secrets.nix`, include `dev-node` in `secrets/github-pat.age`, and add `secrets/dev-gh-hosts.age`.
+5. Re-key existing secrets and encrypt `stefan`'s personal GitHub CLI `hosts.yml`:
+   ```bash
+   cd NixOS
+   nix run github:ryantm/agenix -- -r
+   EDITOR=vim nix run github:ryantm/agenix -- -e secrets/dev-gh-hosts.age
+   ```
+6. Commit and push the updated `NixOS/secrets.nix` and `NixOS/secrets/*.age` files to `main`.
+7. Bootstrap `dev-node` over SSH so `Comin` takes over management:
+   ```bash
+   sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#dev-node'
+   ```
+8. Install `agy` upstream as `stefan`, sign in, connect `Executor`, and start Remote Control:
+   ```bash
+   curl -fsSL https://antigravity.google/cli/install.sh | bash
+   agy remote-control start --name dev-node
+   ```
+9. Verify `code-server` at `https://code.home.stefancyliax.de` behind `Authelia` (`two_factor`, `group:admins`).
+
 ## Deployment Commands
 
 ### Automated Deployment (Comin)
@@ -373,6 +402,7 @@ Mark the service as enrolled in the table below.
 | Jellyfin | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Via the SSO plugin (`9p4/jellyfin-plugin-sso`), provider name `authelia`, `client_secret_post`, PKCE. Tick "Disable Pushed Authorization" in the plugin: it sends Basic auth to Authelia's PAR endpoint but posts the secret to the token endpoint, and an Authelia client allows only one method. Needs Scheme Override `https` behind Caddy. Native apps sign in via Quick Connect |
 | Frigate | ❌ None | 🔲 Planned | Reverse proxy | Needs auth proxy in front |
 | **Dedicated VMs / Nodes** | | | | |
+| Code Server (`code.home.stefancyliax.de`) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via `Authelia` `forward_auth` (`two_factor`, `group:admins` only); `dev-node` firewall restricts port `4444` to `10.1.23.184` |
 | Home Assistant | ✅ Native | 🔲 Planned | OAuth2/OIDC | Via auth provider integration |
 | Proxmox VE | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OpenID Connect realm, username-claim set to `preferred_username` |
 

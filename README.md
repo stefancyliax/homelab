@@ -131,8 +131,8 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [ ] **`agent-node` scope:** List the maintenance flows that run there and decide what the autonomous agents may reach on the LAN and which credentials they hold.
 - [x] **Service distribution:** `storage-node` (was `nas-node`) holds the shares, Jellyfin, the scanner service, NextExplorer and BamBuddy. A new `agent-tools-node` on `vault` holds what the agents rely on: Hindsight, Parakeet, Open-WebUI, NocoDB, Garage, artifact hosting and pilot. A new `work-tools-node` on `phil` runs a separate Hindsight instance for work. See [architecture.md](docs/architecture.md#workload-placement).
 - [x] **Dropped services:** ESPHome as a standalone container, Stirling PDF, Tududi, Paperless-AI, Open-WebUI and NocoDB.
-- [x] **`vault` RAM reserve:** `vault` has 48 GB and keeps about 10 GB unallocated for experiments (originally 16 GB; the smaller reserve was accepted for the VM sizing below).
-- [ ] **VM sizing:** Allocate RAM and CPU per guest. `phil` runs fine at about 26 GB allocated. First draft for `vault` (38 GB of 48 GB): `storage-node` 6 GB (pinned by the passthrough), `runner-node` 6 GB, `agent-node` 12 GB (raised from 6 GB for the Hermes service and for building its package on the node), `agent-tools-node` 12 GB (raised from 10 GB for Hindsight; can likely shrink now), host 2 GB. That leaves 10 GB unallocated, accepted as the reserve. Estimates, to be checked against real use.
+- [x] **`vault` RAM reserve:** `vault` has 48 GB of RAM. Always-on VMs allocate 44 GB, leaving 4 GB unallocated before host overhead for `canary-node` test runs.
+- [ ] **VM sizing:** Allocate RAM and CPU per guest. `phil` runs fine at about 26 GB allocated. Current always-on VMs on `vault` allocate 44 GB of 48 GB. Per-VM limits are `agent-node` 12 GB, `dev-node` 12 GB, `agent-tools-node` 10 GB, `storage-node` 6 GB (pinned), and `runner-node` 4 GB. On-demand `canary-node` uses the remaining 4 GB during test runs, while ballooning covers host overhead.
 - [x] **Garage data disk:** Garage moved from `storage-node` to `agent-tools-node` and gets the SATA SSD in `vault`, passed through whole (XFS, mounted by label `garage-data` at `/mnt/garage`). The 1 TB HDD stays with `storage-node` as scratch.
 #### Implementation
 
@@ -203,6 +203,11 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
         - [x] `food-logging` skill and `food_log.py` in the vault (`_Meta/Skills/food-logging/`), `Food Tracker` room routed in `modules/agy-matrix-bridge.nix`.
         - [x] Test logging by text and voice, a correction in the thread, and a review.
     - [ ] Clean up after the move to `kay`: the old `hermes` user and `/var/lib/hermes`, and `stefan`'s `~/.aws`.
+- [ ] **`dev-node`:** Dedicated NixOS VM on `vault` (`6` vCPUs, `12 GB` RAM, `10.1.23.111`) running `agy` Remote Control and declarative `services.code-server` as `stefan`. See [architecture.md](docs/architecture.md#dev-node-dev-node-nixos-vm) and [deployment.md](docs/deployment.md#provisioning-dev-node).
+    - [x] In the repo: `NixOS/nodes/dev-node/` (`configuration.nix`, `hardware-configuration.nix`), `NixOS/flake.nix`, `services.code-server` with declarative extensions (`eamodio.gitlens`, `mhutchie.git-graph`, `jackiotyu.git-worktree-manager`), `infra-node`-only firewall rule, guarded `dev-gh-hosts.age` secret, `Caddy` route (`code.home.stefancyliax.de`), `Authelia` `two_factor` (`group:admins`) rule, Homepage tile, and `VictoriaMetrics` scrape targets.
+    - [ ] Clone the OVMF NixOS template to `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) and read its SSH host key.
+    - [ ] Add `dev-node` and `secrets/dev-gh-hosts.age` to `NixOS/secrets.nix`, run `agenix -r`, and encrypt `secrets/dev-gh-hosts.age`.
+    - [ ] Bootstrap `dev-node`, install `agy` upstream as `stefan`, register `agy remote-control start --name dev-node`, connect `Executor`, and verify `https://code.home.stefancyliax.de`.
 - [x] **Matrix homeserver:** Private Synapse (`server_name` `matrix.home.stefancyliax.de`) in the `agent-tools-stack` for chatting with Hermes and Antigravity (`agy`) in threads, push through ntfy (UnifiedPush). See [architecture.md](docs/architecture.md#matrix-homeserver).
     - [x] In the repo: `synapse` + `synapse-db` in the stack with `homeserver.yaml` as an inline Compose config, Caddy route, ntfy `base-url` on HTTPS, Homepage tile.
     - [x] `SYNAPSE_DB_PASSWORD` in the Dockhand stack env; `secrets.yaml` and signing key in the volume; accounts `stefan` and `hermes` (the `@agy` account is tracked under `agy-matrix-bridge` above).
@@ -245,6 +250,8 @@ homelab/
 │   │   ├── services-node/
 │   │   ├── gpu-worker/
 │   │   ├── runner-node/        # Self-hosted GitHub Actions runner
+│   │   ├── agent-node/         # Autonomous AI agents (kay)
+│   │   ├── dev-node/           # Personal dev VM (agy Remote Control + code-server)
 │   │   └── nuc/                # Physical Intel NUC, development (bare metal)
 │   ├── modules/            # Reusable NixOS modules (Dockhand, Hawser, Llama-swap)
 │   ├── secrets/            # Agenix-encrypted secret files (.age)

@@ -40,6 +40,7 @@ Some services run on dedicated VMs or specialized hardware — these are noted b
 | pilot | To be defined (`agent-tools-node`) | 🔲 Planned |
 | [Executor](https://executor.sh/) (MCP gateway) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
 | Agent Browser ([LinuxServer Chromium](https://docs.linuxserver.io/images/docker-chromium/) + [Playwright MCP](https://github.com/microsoft/playwright-mcp)) | Docker Compose (`agent-tools-stack`, `agent-tools-node` on `vault`) | ✅ Running |
+| [code-server](https://coder.com/docs/code-server) | Native NixOS service (`dev-node` on `vault`) | 🔲 Configured |
 | ~~[Hindsight](https://github.com/vectorize-io/hindsight)~~ | Docker Compose (`agent-tools-stack`, `work-tools-stack`) | ❌ Removed |
 | ~~Hermes Chat~~ | ~~Native service (`hermes-node`)~~ | ❌ Removed — `hermes-node` retired; Hermes on `agent-node` still planned (upstream install as user `kay`, Nous Portal) |
 | [nvtop](https://github.com/Syllo/nvtop) | Native NixOS package (`gpu-worker`) | ✅ Deployed |

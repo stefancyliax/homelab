@@ -98,6 +98,14 @@
         ];
       };
 
+      "dev-node" = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = baseModules ++ [
+          ./nodes/dev-node/configuration.nix
+          ./modules/hermes.nix
+        ];
+      };
+
       "agent-tools-node" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         modules = baseModules ++ [
