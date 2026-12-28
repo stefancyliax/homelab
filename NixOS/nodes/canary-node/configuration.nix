@@ -81,7 +81,7 @@ in
   }];
   # Silence per-deploy ntfy alerts on canary-node; nixos-flake-updater reports
   # the final canary outcome to the Homelab Matrix room.
-  services.comin.postDeploymentCommand = lib.mkForce "";
+  services.comin.postDeploymentCommand = lib.mkForce null;
 
   # Dummy Agenix secrets for isolated canary workloads (never touch production secrets).
   age.secrets =
