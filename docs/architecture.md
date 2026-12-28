@@ -104,7 +104,7 @@ Guests are spread over two standalone Proxmox hosts. Each VM is isolated to sepa
 | `runner-node` | `vault` | NixOS VM | ✅ Running |
 | `agent-node` | `vault` | NixOS VM | ✅ Running — supersedes retired `hermes-node` |
 | `agent-tools-node` | `vault` | NixOS VM | ✅ Running |
-| `dev-node` | `vault` | NixOS VM | 🔲 Configured — bootstrap pending |
+| `dev-node` | `vault` | NixOS VM | ✅ Running — `agy` setup pending |
 | `canary-node` | `vault` | NixOS VM (on-demand, VMID `104`, `10.1.23.208`) | 🚧 Configured — powers on only for weekly flake update tests |
 
 ### Workload Placement
@@ -159,7 +159,7 @@ Executes GitHub Actions pipelines. Evaluates pull requests and commits with `Nix
 |---|---|---|
 | GitHub Actions Runner (`github-runner-homelab.service`) | Native NixOS Service | ✅ Running |
 
-The runner lives on `runner-node` on `vault`, declared in the flake (`services.github-runners` in `modules/github-runner.nix`) and managed by Comin like every other NixOS VM. It is a VM rather than a CT because it executes workflow code. `nixos-check.yml` triggers on `pull_request`; the repo requires approval for all outside contributors, so fork PRs cannot run on it unreviewed.
+`runner-node` runs on `vault` as a NixOS VM declared in `NixOS/modules/github-runner.nix`. `Comin` manages `runner-node` like every other NixOS VM. It runs as a VM rather than a CT because it executes workflow code. `nixos-check.yml` triggers on `pull_request`, and the repository requires approval for all outside contributors. For defense in depth, `NixOS/nodes/runner-node/configuration.nix` restricts outbound LAN traffic through a `runner-egress` firewall chain. The chain allows internet egress, local `DHCP`/`DNS`/`NTP`, and three endpoints on `infra-node` (`10.1.23.184`): `Dockhand` webhooks (`:3000`), `ntfy` (`:2586`), and `Loki` (`:3100`). It rejects all other outbound traffic to RFC 1918, `Tailscale`/CGNAT (`100.64.0.0/10`), link-local (`169.254.0.0/16`), and IPv6 ULA (`fc00::/7`) ranges.
 
 #### Storage Node (NixOS VM)
 
@@ -328,7 +328,7 @@ Both run as one shared user, `kay`, so they work on the same repo checkouts and 
 
 #### Dev Node (`dev-node`, NixOS VM)
 
-**Status:** 🔲 Configured on `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`), pending VM clone and bootstrap.
+**Status:** ✅ Running on `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) with `Comin` and `code-server`. 🔲 Pending: `agy` setup (tracked in #40) and `Executor` connection.
 
 `dev-node` hosts a personal always-on development workspace for `stefan`. It stays separate from `agent-node` so `stefan` can run mobile sessions and commit personally. `Comin` manages the node declaratively, without `Hawser`.
 

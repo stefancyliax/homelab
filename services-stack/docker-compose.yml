@@ -23,7 +23,6 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - zerobyte_data:/var/lib/zerobyte
       - /etc/rclone/rclone.conf:/etc/rclone/rclone.conf.ro:ro
-      # TODO: Mount the host directories you actually want backed up as read-only below.
       - /mnt/data:/mnt/data:ro
 
   grimmory:
