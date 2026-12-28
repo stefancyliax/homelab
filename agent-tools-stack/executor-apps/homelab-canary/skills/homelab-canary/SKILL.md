@@ -17,7 +17,7 @@ Use this skill to test a NixOS commit on the on-demand `canary-node` VM (`10.1.2
 
 1. **Check VM state and stale snapshots.**
    - Call `vmStatus` and `listSnapshots`.
-   - If a leftover `pre-canary` snapshot exists from a crashed run, delete it with `deleteSnapshot` after confirming the VM state.
+   - If a leftover `pre-canary` snapshot exists from a crashed run, call `rollbackSnapshot({ snapname: "pre-canary" })` first, then `deleteSnapshot({ snapname: "pre-canary" })`. This restores the known-good disk state before starting a new baseline.
 2. **Start `canary-node` and wait for `main` baseline readiness.**
    - Call `startVm({ waitForComin: true, timeoutSeconds: 90 })`.
    - If `pending` is true, wait briefly and call `cominStatus` until `reachable` is true.

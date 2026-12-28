@@ -11,7 +11,7 @@ Use this skill when `nixos-flake-updater` runs on `agent-node` to analyze a week
 
 1. **Follow phase-specific edit boundaries:**
    - **Analysis, canary prepare, and canary verify phases:** Do **NOT** modify files, commit, push, or edit GitHub PRs. `updater.py` handles all Git and GitHub operations deterministically.
-   - **Canary auto-fix phase (up to `2` attempts per run):** Edit only NixOS configuration or module files under `NixOS/` (and affected docs). Never modify, pin, or revert `NixOS/flake.lock`. Never modify `.github/workflows/*`. Never run `git commit` or `git push`.
+   - **Canary auto-fix phase (up to `2` attempts per run):** Inspect `canary-node` logs in `Loki` via `homelab-logs` (`queryLogs` with `host: "canary-node"`) first and derive the fix from those logs. Edit only files under `NixOS/` (and affected docs). You may hold back one broken package (or a small group of related packages) via an overlay or a new pinned `nixpkgs` input, and you must document the package, version, reason, and supporting log lines in `FIX_SUMMARY`. Never revert, downgrade, remove, or change any existing input in `NixOS/flake.lock`. Never modify `.github/workflows/*`. Never run `git commit` or `git push`.
 2. **Ground every claim in actual evidence and repo config:**
    - Read the structured evidence report provided in the prompt (updated inputs, per-node before/after package versions, `config.warnings` diff, `./NixOS/check-nodes.sh` output, and `comin`/`agenix` commit lists).
    - Inspect relevant files under `NixOS/` (`flake.nix`, `common.nix`, `modules/*.nix`, `nodes/*/configuration.nix`) and `docs/` (`architecture.md`, `deployment.md`, `gpu-worker.md`, `monitoring.md`) whenever a component changed so every breaking-change note maps directly to this homelab's actual configuration.
@@ -58,7 +58,7 @@ After `updater.py` opens the PR and `nixos-check.yml` (`check`) passes on `runne
 4. **Reboot test:** Read `needToReboot` from `verifyCanaryHealth` (which compares `/run/booted-system` and `/run/current-system`, not `comin.needToReboot`). When `needToReboot` is `true`, call `rebootVm` and re-run `verifyCanaryHealth` to validate `systemd-boot`, the new kernel, and post-reboot `/run/agenix` mounts.
 5. **Cleanup:** Always roll back `pre-canary`, delete `pre-canary`, and shut down `canary-node` before finishing.
 6. **Hardware-bound gaps:** Note that `canary-node` cannot test the `gpu-worker` Nvidia driver, CUDA `llama-cpp` builds, Intel iGPU passthrough, USB scanner passthrough, or bare-metal `nuc` hardware.
-7. **Auto-fix guardrails:** On failure, diagnose from `Comin`, `cAdvisor`, `:18081/health`, and `Loki`. Apply only safe NixOS config or module fixes (max `2` retries). If a failure needs reverting or pinning a flake input, decline the fix and leave the PR open with `Risk: 9–10/10`.
+7. **Auto-fix guardrails:** On failure, query `homelab-logs` (`queryLogs` with `host: "canary-node"`) for the failed test window (the VM is already rolled back and stopped) and derive the fix from those `Loki` logs and failed checks. Apply NixOS config/module fixes or hold back one broken package (or a small group of related packages) via an overlay or a new pinned `nixpkgs` input (max `2` retries). Name the supporting log lines, failed check, and any held-back package/version/reason in `FIX_SUMMARY`. Never revert or change existing inputs in `NixOS/flake.lock`; if no fix fits these rules, return `FIX_APPLIED: no` and leave the PR open with `Risk: 9–10/10`.
 
 ## Risk Assessment Rubric (`1–10`)
 

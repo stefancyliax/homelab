@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import types
 import unittest
@@ -252,6 +254,209 @@ class TestCanaryPipelineCleanup(unittest.TestCase):
             self.assertEqual(len(captured_prompts), 1)
             self.assertIn("/run/booted-system", captured_prompts[0])
             self.assertIn("do NOT rely on `comin.needToReboot`", captured_prompts[0])
+
+    def test_prepare_prompt_rolls_back_stale_snapshot_before_delete(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cfg = _make_config(Path(tmp))
+            captured_prompts: list[str] = []
+
+            def fake_invoke(_cfg: Any, _wt: Path, prompt: str, **_kw: Any) -> str:
+                captured_prompts.append(prompt)
+                return (
+                    "<<<CANARY_PREPARE_STATUS>>>READY<<<END_CANARY_PREPARE_STATUS>>>"
+                    "<<<CANARY_PREPARE_DETAIL>>>Ready.<<<END_CANARY_PREPARE_DETAIL>>>"
+                )
+
+            with patch.object(updater, "invoke_agy_prompt", side_effect=fake_invoke):
+                updater.run_agy_canary_prepare(cfg, cfg.worktree_dir, "aaaaaaa1111111")
+
+            self.assertEqual(len(captured_prompts), 1)
+            prompt = captured_prompts[0]
+            rb_idx = prompt.find('rollbackSnapshot({ snapname: "pre-canary" })')
+            del_idx = prompt.find('deleteSnapshot({ snapname: "pre-canary" })')
+            self.assertGreater(rb_idx, 0)
+            self.assertGreater(del_idx, rb_idx)
+
+    def test_autofix_prompt_requires_loki_logs_and_allows_single_package_holdback(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cfg = _make_config(Path(tmp))
+            captured_prompts: list[str] = []
+
+            def fake_invoke(_cfg: Any, _wt: Path, prompt: str, **_kw: Any) -> str:
+                captured_prompts.append(prompt)
+                return (
+                    "<<<FIX_APPLIED>>>no<<<END_FIX_APPLIED>>>"
+                    "<<<FIX_SUMMARY>>>None.<<<END_FIX_SUMMARY>>>"
+                )
+
+            with patch.object(updater, "invoke_agy_prompt", side_effect=fake_invoke):
+                updater.run_agy_canary_autofix(cfg, cfg.worktree_dir, 1, "diag", "rep", "ev")
+
+            self.assertEqual(len(captured_prompts), 1)
+            prompt = captured_prompts[0]
+            self.assertIn("homelab-logs", prompt)
+            self.assertIn('host: "canary-node"', prompt)
+            self.assertIn("Holding back one broken package", prompt)
+            self.assertIn("existing", prompt)
+
+
+def _sample_lock(extra_inputs: dict[str, dict[str, Any]] | None = None, nixpkgs_rev: str = "newrev1111111111") -> str:
+    nodes: dict[str, Any] = {
+        "root": {
+            "inputs": {
+                "nixpkgs": "nixpkgs",
+                "comin": "comin",
+            }
+        },
+        "nixpkgs": {
+            "locked": {
+                "type": "github",
+                "owner": "NixOS",
+                "repo": "nixpkgs",
+                "rev": nixpkgs_rev,
+                "lastModified": 1700000000,
+            },
+            "original": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "ref": "nixos-26.05"},
+        },
+        "comin": {
+            "locked": {
+                "type": "github",
+                "owner": "nlewo",
+                "repo": "comin",
+                "rev": "cominrev22222222",
+                "lastModified": 1700000000,
+            },
+            "original": {"type": "github", "owner": "nlewo", "repo": "comin"},
+        },
+    }
+    if extra_inputs:
+        for name, node in extra_inputs.items():
+            nodes["root"]["inputs"][name] = name
+            nodes[name] = node
+    return json.dumps({"nodes": nodes, "root": "root", "version": 7}, indent=2) + "\n"
+
+
+def _init_git_worktree(repo_dir: Path, lock_text: str) -> None:
+    nixos_dir = repo_dir / "NixOS"
+    nixos_dir.mkdir(parents=True, exist_ok=True)
+    (nixos_dir / "flake.nix").write_text("{ inputs.nixpkgs.url = \"github:NixOS/nixpkgs/nixos-26.05\"; }\n", encoding="utf-8")
+    (nixos_dir / "flake.lock").write_text(lock_text, encoding="utf-8")
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "add", "--all"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=repo_dir, check=True, capture_output=True)
+
+
+class TestValidateAndCommitAutofix(unittest.TestCase):
+    def test_check_flake_lock_allows_new_input_and_rejects_modified_or_removed_input(self) -> None:
+        base = _sample_lock()
+        with_new = _sample_lock(
+            extra_inputs={
+                "nixpkgs-garage-pin": {
+                    "locked": {
+                        "type": "github",
+                        "owner": "NixOS",
+                        "repo": "nixpkgs",
+                        "rev": "oldpin9999999999",
+                        "lastModified": 1690000000,
+                    },
+                    "original": {"type": "github", "owner": "NixOS", "repo": "nixpkgs"},
+                }
+            }
+        )
+        self.assertEqual(updater.check_flake_lock_existing_inputs_unchanged(base, with_new), [])
+
+        reverted_nixpkgs = _sample_lock(nixpkgs_rev="oldrev0000000000")
+        violations = updater.check_flake_lock_existing_inputs_unchanged(base, reverted_nixpkgs)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("nixpkgs", violations[0])
+
+        removed_comin_data = json.loads(base)
+        del removed_comin_data["nodes"]["root"]["inputs"]["comin"]
+        removed_violations = updater.check_flake_lock_existing_inputs_unchanged(
+            base, json.dumps(removed_comin_data)
+        )
+        self.assertEqual(len(removed_violations), 1)
+        self.assertIn("comin", removed_violations[0])
+
+    def test_validate_autofix_allows_new_flake_input_locked_during_check_nodes(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _make_config(root)
+            base_lock = _sample_lock()
+            _init_git_worktree(cfg.worktree_dir, base_lock)
+
+            # Simulate agy adding a new pinned input in flake.nix for one broken package.
+            (cfg.worktree_dir / "NixOS" / "flake.nix").write_text(
+                "{ inputs.nixpkgs.url = \"github:NixOS/nixpkgs/nixos-26.05\"; inputs.nixpkgs-pin.url = \"github:NixOS/nixpkgs/oldpin9999999999\"; }\n",
+                encoding="utf-8",
+            )
+
+            # Simulate check-nodes.sh updating flake.lock with the new input while keeping existing inputs unchanged.
+            new_lock = _sample_lock(
+                extra_inputs={
+                    "nixpkgs-pin": {
+                        "locked": {
+                            "type": "github",
+                            "owner": "NixOS",
+                            "repo": "nixpkgs",
+                            "rev": "oldpin9999999999",
+                            "lastModified": 1690000000,
+                        },
+                        "original": {"type": "github", "owner": "NixOS", "repo": "nixpkgs"},
+                    }
+                }
+            )
+
+            def fake_check_nodes(wt: Path, **_kw: Any) -> tuple[bool, str, list[str]]:
+                (wt / "NixOS" / "flake.lock").write_text(new_lock, encoding="utf-8")
+                return True, "All nodes evaluate.", []
+
+            real_run_cmd = updater.run_cmd
+
+            def fake_run_cmd(args: list[str], **kwargs: Any) -> Any:
+                if args[:2] == ["git", "push"]:
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                return real_run_cmd(args, **kwargs)
+
+            with (
+                patch.object(updater, "run_check_nodes", side_effect=fake_check_nodes),
+                patch.object(updater, "run_cmd", side_effect=fake_run_cmd),
+            ):
+                ok, detail, changed = updater.validate_and_commit_autofix(cfg, cfg.worktree_dir, 1, {})
+
+            self.assertTrue(ok, detail)
+            self.assertIn("NixOS/flake.nix", changed)
+            self.assertIn("NixOS/flake.lock", changed)
+
+    def test_validate_autofix_rejects_existing_input_change_caused_during_check_nodes(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _make_config(root)
+            base_lock = _sample_lock()
+            _init_git_worktree(cfg.worktree_dir, base_lock)
+
+            # Simulate agy editing flake.nix to point main nixpkgs back to an older rev.
+            (cfg.worktree_dir / "NixOS" / "flake.nix").write_text(
+                "{ inputs.nixpkgs.url = \"github:NixOS/nixpkgs/oldrev0000000000\"; }\n",
+                encoding="utf-8",
+            )
+
+            reverted_lock = _sample_lock(nixpkgs_rev="oldrev0000000000")
+
+            def fake_check_nodes(wt: Path, **_kw: Any) -> tuple[bool, str, list[str]]:
+                # Nix updates flake.lock during evaluation AFTER pre-check.
+                (wt / "NixOS" / "flake.lock").write_text(reverted_lock, encoding="utf-8")
+                return True, "All nodes evaluate.", []
+
+            with patch.object(updater, "run_check_nodes", side_effect=fake_check_nodes):
+                ok, detail, _ = updater.validate_and_commit_autofix(cfg, cfg.worktree_dir, 1, {})
+
+            self.assertFalse(ok)
+            self.assertIn("nixpkgs", detail)
+            # Confirm worktree was reset to HEAD.
+            self.assertEqual((cfg.worktree_dir / "NixOS" / "flake.lock").read_text(encoding="utf-8"), base_lock)
 
 
 if __name__ == "__main__":

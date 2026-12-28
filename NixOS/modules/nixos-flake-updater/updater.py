@@ -300,8 +300,8 @@ def format_epoch_date(ts: Any) -> str:
         return "unknown"
 
 
-def parse_flake_lock(lock_path: Path) -> dict[str, dict[str, Any]]:
-    data = json.loads(lock_path.read_text(encoding="utf-8"))
+def parse_flake_lock_text(lock_text: str) -> dict[str, dict[str, Any]]:
+    data = json.loads(lock_text)
     nodes = data.get("nodes", {})
     root_name = data.get("root", "root")
     root_inputs = nodes.get(root_name, {}).get("inputs", {})
@@ -323,6 +323,31 @@ def parse_flake_lock(lock_path: Path) -> dict[str, dict[str, Any]]:
             "date": format_epoch_date(locked.get("lastModified")),
         }
     return result
+
+
+def parse_flake_lock(lock_path: Path) -> dict[str, dict[str, Any]]:
+    return parse_flake_lock_text(lock_path.read_text(encoding="utf-8"))
+
+
+def check_flake_lock_existing_inputs_unchanged(
+    before_lock_text: str, after_lock_text: str
+) -> list[str]:
+    """Verify existing flake.lock inputs keep their locked revisions; new inputs are allowed."""
+    before_inputs = parse_flake_lock_text(before_lock_text)
+    after_inputs = parse_flake_lock_text(after_lock_text)
+    violations: list[str] = []
+    for name, old_info in before_inputs.items():
+        if name not in after_inputs:
+            violations.append(f"removed existing input '{name}'")
+            continue
+        new_info = after_inputs[name]
+        old_sig = (old_info.get("type"), old_info.get("owner"), old_info.get("repo"), old_info.get("rev"))
+        new_sig = (new_info.get("type"), new_info.get("owner"), new_info.get("repo"), new_info.get("rev"))
+        if old_sig != new_sig:
+            old_rev = str(old_info.get("rev") or "")[:12] or "unknown"
+            new_rev = str(new_info.get("rev") or "")[:12] or "unknown"
+            violations.append(f"changed existing input '{name}' ({old_rev} -> {new_rev})")
+    return violations
 
 
 def parse_pkg_name_version(full_name: str) -> tuple[str, str]:
@@ -952,7 +977,7 @@ IMPORTANT GUARDRAILS:
 - If `homelab-canary` is not installed or its Proxmox account is not linked in `Executor`, do NOT fail: immediately return `READY` -> `SKIPPED` with the exact reason.
 
 STEPS:
-1. Check `vmStatus` and `listSnapshots` on `homelab-canary`. If a stale `pre-canary` snapshot exists from a previous crashed run, delete it with `deleteSnapshot`.
+1. Check `vmStatus` and `listSnapshots` on `homelab-canary`. If a stale `pre-canary` snapshot exists from a previous crashed run, call `rollbackSnapshot({{ snapname: "pre-canary" }})` first, then `deleteSnapshot({{ snapname: "pre-canary" }})` so the VM disk returns to the known-good state before creating a new baseline.
 2. Start `canary-node` with `startVm({{ waitForComin: true, timeoutSeconds: 90 }})`. If `pending` is true, poll `cominStatus` until reachable (up to ~3 minutes).
 3. Wait for `Comin` to be synced to `origin/main` (`{main_sha}`) using `waitCominCommit({{ expectedCommit: "{main_sha}", timeoutSeconds: 60 }})` (repeat up to 6 times if `state` is `"pending"`).
 4. Run `verifyCanaryHealth({{ expectedCommit: "{main_sha}" }})` to confirm baseline health.
@@ -1075,15 +1100,24 @@ def run_agy_canary_autofix(
     canary_report: str,
     evidence_md: str,
 ) -> dict[str, str]:
-    """Ask agy to fix NixOS config/module issues causing a canary failure without touching flake.lock."""
+    """Ask agy to inspect canary-node Loki logs and fix a canary failure within strict guardrails."""
     prompt = f"""You are fixing a live `canary-node` failure during the weekly NixOS flake update (fix attempt {attempt} of {cfg.canary_max_fix_attempts}) in `{worktree_dir}`.
 
-STRICT GUARDRAILS (enforced deterministically by the wrapper):
-- ONLY edit NixOS configuration or module files under `NixOS/` (and docs if directly affected).
-- NEVER modify, pin, or revert `NixOS/flake.lock`.
+FIRST — INVESTIGATE THE LOGS:
+- `canary-node` is already rolled back and stopped, so do NOT query or boot the VM.
+- Query `Executor`'s `homelab-logs` (`queryLogs` with `host: "canary-node"`, e.g. `since: "60m"`) for the time of the failed test to inspect the exact systemd, `Comin`, `Docker`, `Garage`, or `Samba` errors.
+- Derive your fix directly from those `Loki` logs and the failed canary checks below.
+
+STRICT GUARDRAILS (enforced deterministically by the wrapper after `./NixOS/check-nodes.sh`):
+- ONLY edit files under `NixOS/` (and `docs/` or `README.md` if directly affected).
 - NEVER modify `.github/workflows/*`.
-- Do NOT run `git commit` or `git push`. The wrapper validates `./NixOS/check-nodes.sh`, commits, pushes, waits for `runner-node`, and re-tests.
-- If the failure is an unfixable upstream package regression that would require reverting or pinning a flake input, make NO edits and return `FIX_APPLIED: no` with a clear diagnosis.
+- **Allowed fixes:**
+  - NixOS configuration and module fixes under `NixOS/`.
+  - Holding back one broken package (or a small group of related packages) to a working release, for example with an overlay or an additional, older `nixpkgs` input in `NixOS/flake.nix`.
+- **Forbidden fixes:**
+  - NEVER revert, downgrade, remove, or change the locked revision of `nixpkgs` or any other **existing** input in `NixOS/flake.lock`. New inputs are allowed; existing inputs must stay at their updated revisions.
+- Do NOT run `git commit` or `git push`. The wrapper validates `./NixOS/check-nodes.sh`, checks `NixOS/flake.lock` existing inputs, commits, pushes, waits for `runner-node`, and re-tests.
+- If no safe fix is possible within these rules, make NO edits and return `FIX_APPLIED: no` with a clear diagnosis.
 
 ## Canary Report
 {canary_report}
@@ -1099,7 +1133,7 @@ Return EXACTLY these delimited blocks:
 yes | no
 <<<END_FIX_APPLIED>>>
 <<<FIX_SUMMARY>>>
-<concise 1-3 sentence English summary of what was fixed, or why no safe config fix is possible>
+<concise 2-4 sentence English summary in pragmatic ASD-STE100 style naming the supporting Loki log lines or failed check, what changed, and—if a package was held back—which package, which version, and why>
 <<<END_FIX_SUMMARY>>>
 """
     LOG.info("Invoking agy auto-fix (attempt %d/%d)", attempt, cfg.canary_max_fix_attempts)
@@ -1115,48 +1149,92 @@ yes | no
     return {"applied": applied, "summary": summary}
 
 
+def list_dirty_files(worktree_dir: Path) -> list[str]:
+    status_proc = run_cmd(["git", "status", "--porcelain"], cwd=worktree_dir)
+    changed_files: list[str] = []
+    for line in status_proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1].strip()
+        changed_files.append(path)
+    return changed_files
+
+
+def _reset_worktree(worktree_dir: Path) -> None:
+    run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
+    run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
+
+
+def _check_autofix_paths(changed_files: list[str]) -> str | None:
+    for path in changed_files:
+        if path.startswith(".github/workflows/"):
+            return f"Auto-fix attempted to modify {path} (forbidden by guardrail)."
+        if not (path.startswith("NixOS/") or path.startswith("docs/") or path == "README.md"):
+            return f"Auto-fix modified out-of-scope file {path}."
+    return None
+
+
 def validate_and_commit_autofix(
     cfg: Config,
     worktree_dir: Path,
     attempt: int,
     nix_env: dict[str, str],
 ) -> tuple[bool, str, list[str]]:
-    """Enforce auto-fix scope guardrails, run check-nodes.sh, and commit if valid."""
-    status_proc = run_cmd(["git", "status", "--porcelain"], cwd=worktree_dir)
-    raw_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
-    if not raw_lines:
+    """Run check-nodes.sh, enforce path and flake.lock guardrails afterward, and commit if valid."""
+    initial_files = list_dirty_files(worktree_dir)
+    if not initial_files:
         return False, "No files modified by auto-fix.", []
 
-    changed_files: list[str] = []
-    for line in raw_lines:
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1].strip()
-        changed_files.append(path)
+    path_err = _check_autofix_paths(initial_files)
+    if path_err:
+        _reset_worktree(worktree_dir)
+        return False, path_err, initial_files
 
-    for path in changed_files:
-        if path == "NixOS/flake.lock":
-            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
-            run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
-            return False, "Auto-fix attempted to modify NixOS/flake.lock (forbidden by guardrail).", changed_files
-        if path.startswith(".github/workflows/"):
-            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
-            run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
-            return False, f"Auto-fix attempted to modify {path} (forbidden by guardrail).", changed_files
-        if not (path.startswith("NixOS/") or path.startswith("docs/") or path == "README.md"):
-            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
-            run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
-            return False, f"Auto-fix modified out-of-scope file {path}.", changed_files
+    # Register any newly created files under NixOS/ so Nix flake evaluation sees them.
+    new_nixos_files = [p for p in initial_files if p.startswith("NixOS/")]
+    if new_nixos_files:
+        run_cmd(["git", "add", "-N", "--", *new_nixos_files], cwd=worktree_dir, check=False)
 
     eval_ok, eval_out, failed_nodes = run_check_nodes(worktree_dir, nix_env=nix_env)
     if not eval_ok:
-        run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
-        run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
+        _reset_worktree(worktree_dir)
         return (
             False,
             f"Auto-fix failed `./NixOS/check-nodes.sh` ({', '.join(failed_nodes) or eval_out[-300:]}); reverted.",
-            changed_files,
+            initial_files,
         )
+
+    # Re-check changed files and flake.lock AFTER check-nodes.sh because flake evaluation
+    # can update NixOS/flake.lock when NixOS/flake.nix changes.
+    changed_files = list_dirty_files(worktree_dir)
+    path_err = _check_autofix_paths(changed_files)
+    if path_err:
+        _reset_worktree(worktree_dir)
+        return False, path_err, changed_files
+
+    head_lock_proc = run_cmd(["git", "show", "HEAD:NixOS/flake.lock"], cwd=worktree_dir, check=False)
+    lock_path = worktree_dir / "NixOS" / "flake.lock"
+    if head_lock_proc.returncode == 0:
+        if not lock_path.is_file():
+            _reset_worktree(worktree_dir)
+            return False, "Auto-fix deleted NixOS/flake.lock (forbidden by guardrail).", changed_files
+        try:
+            violations = check_flake_lock_existing_inputs_unchanged(
+                head_lock_proc.stdout,
+                lock_path.read_text(encoding="utf-8"),
+            )
+        except Exception as exc:
+            _reset_worktree(worktree_dir)
+            return False, f"Auto-fix produced invalid NixOS/flake.lock: {exc}", changed_files
+        if violations:
+            _reset_worktree(worktree_dir)
+            return (
+                False,
+                f"Auto-fix modified existing NixOS/flake.lock inputs ({'; '.join(violations)}); reverted.",
+                changed_files,
+            )
 
     run_cmd(["git", "add", "--all"], cwd=worktree_dir)
     run_cmd(
