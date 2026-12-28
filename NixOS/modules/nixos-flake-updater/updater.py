@@ -14,10 +14,21 @@ Workflow:
    and fetches GitHub commit comparisons for small flake inputs (`comin`, `agenix`).
 5. Commits `NixOS/flake.lock` and force-pushes to `origin/chore/flake-update`.
 6. Invokes `agy -p` with `.agents/skills/homelab-flake-update/SKILL.md` to
-   analyze homelab-specific breaking changes and assign a 1-10 Risk score.
-7. Opens or updates the rolling Ready-for-Review PR on `chore/flake-update`
-   (even if `./NixOS/check-nodes.sh` failed, flagged as Risk 9-10) and posts a
-   concise German notification to the Homelab Matrix room via `@agy`.
+   analyze homelab-specific breaking changes and assign a 1-10 Risk score, then
+   opens or updates the rolling Ready-for-Review PR on `chore/flake-update`.
+7. Waits for the `check` GitHub Action (`nixos-check.yml`) on `runner-node` to
+   pass for the PR head SHA. If `check` fails or times out, skips the canary
+   run and flags `Risk: 9-10/10`.
+8. Runs the live canary test on `canary-node` (VMID 104 on `vault`, `10.1.23.208`)
+   through `agy` and `Executor` (`homelab-canary` + `homelab-logs`), preparing a
+   clean `main` baseline snapshot before pushing `testing-canary-node`.
+9. If the canary test fails, lets `agy` apply NixOS config/module fixes only
+   (never modifying `NixOS/flake.lock`, capped at `CANARY_MAX_FIX_ATTEMPTS`),
+   re-validates with `./NixOS/check-nodes.sh` and `runner-node` `check`, and
+   re-tests.
+10. In `finally`, always deletes `origin/testing-canary-node`, ensures
+    `canary-node` is cleaned up, updates the PR with the canary outcome and
+    final Risk score, and sends one German Matrix summary to the Homelab room.
 """
 
 from __future__ import annotations
@@ -31,6 +42,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -190,6 +202,13 @@ class Config:
     agy_model: str
     agy_timeout: str
     subprocess_timeout: float
+    agy_canary_timeout: str
+    canary_subprocess_timeout: float
+    canary_enabled: bool
+    canary_branch: str
+    canary_max_fix_attempts: int
+    ci_check_name: str
+    ci_wait_timeout_seconds: int
     matrix_homeserver: str
     matrix_access_token: str
     matrix_room_id: str
@@ -216,6 +235,9 @@ class Config:
 
         state_dir = Path(os.environ.get("STATE_DIR", "/home/kay/.local/state/nixos-flake-updater"))
         timeout_str = os.environ.get("AGY_TIMEOUT", "15m").strip() or "15m"
+        canary_timeout_str = os.environ.get("AGY_CANARY_TIMEOUT", "25m").strip() or "25m"
+        canary_enabled_raw = os.environ.get("CANARY_ENABLED", "true").strip().lower()
+        canary_enabled = canary_enabled_raw not in {"0", "false", "no", "off"}
 
         return cls(
             github_repo=repo,
@@ -230,6 +252,14 @@ class Config:
             agy_model=os.environ.get("AGY_MODEL", "gemini-4-neon-high"),
             agy_timeout=timeout_str,
             subprocess_timeout=parse_duration_seconds(timeout_str, default=900.0) + 120.0,
+            agy_canary_timeout=canary_timeout_str,
+            canary_subprocess_timeout=parse_duration_seconds(canary_timeout_str, default=1500.0) + 120.0,
+            canary_enabled=canary_enabled,
+            canary_branch=os.environ.get("CANARY_BRANCH", "testing-canary-node").strip()
+            or "testing-canary-node",
+            canary_max_fix_attempts=max(0, int(os.environ.get("CANARY_MAX_FIX_ATTEMPTS", "2"))),
+            ci_check_name=os.environ.get("CI_CHECK_NAME", "check").strip() or "check",
+            ci_wait_timeout_seconds=max(60, int(os.environ.get("CI_WAIT_TIMEOUT_SECONDS", "900"))),
             matrix_homeserver=os.environ.get("MATRIX_HOMESERVER", "http://10.1.23.12:8008").rstrip("/"),
             matrix_access_token=matrix_token,
             matrix_room_id=matrix_room_id,
@@ -778,6 +808,402 @@ def enforce_failure_risk(analysis: dict[str, str], report: dict[str, Any]) -> di
     return analysis
 
 
+def git_commit_env(cfg: Config) -> dict[str, str]:
+    return {
+        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", cfg.bot_user),
+        "GIT_AUTHOR_EMAIL": os.environ.get(
+            "GIT_AUTHOR_EMAIL", f"{cfg.bot_user}@users.noreply.github.com"
+        ),
+        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", cfg.bot_user),
+        "GIT_COMMITTER_EMAIL": os.environ.get(
+            "GIT_COMMITTER_EMAIL", f"{cfg.bot_user}@users.noreply.github.com"
+        ),
+    }
+
+
+def wait_for_ci_check(
+    gh_http: httpx.Client,
+    cfg: Config,
+    sha: str,
+    *,
+    poll_interval: float = 15.0,
+) -> dict[str, Any]:
+    """Wait for the runner-node `check` GitHub Action on `sha` to complete."""
+    LOG.info(
+        "Waiting for GitHub Action check %r on %s (timeout %ds)",
+        cfg.ci_check_name,
+        sha[:10],
+        cfg.ci_wait_timeout_seconds,
+    )
+    start = time.monotonic()
+    deadline = start + cfg.ci_wait_timeout_seconds
+    appear_deadline = start + min(180.0, cfg.ci_wait_timeout_seconds / 2)
+    last_status = "pending"
+    last_url = ""
+
+    while time.monotonic() < deadline:
+        try:
+            resp = gh_http.get(
+                f"/repos/{cfg.github_repo}/commits/{sha}/check-runs",
+                params={"check_name": cfg.ci_check_name},
+            )
+            if resp.status_code == 200:
+                runs = resp.json().get("check_runs") or []
+                if runs:
+                    # Inspect the newest check run for this SHA.
+                    run = max(runs, key=lambda r: int(r.get("id") or 0))
+                    status = str(run.get("status") or "")
+                    conclusion = str(run.get("conclusion") or "")
+                    last_url = str(run.get("html_url") or "")
+                    last_status = f"{status}/{conclusion or 'pending'}"
+                    if status == "completed":
+                        ok = conclusion == "success"
+                        return {
+                            "ok": ok,
+                            "status": "passed" if ok else "failed",
+                            "conclusion": conclusion or "unknown",
+                            "html_url": last_url,
+                            "detail": f"GitHub Action `{cfg.ci_check_name}` completed with `{conclusion}` on `{sha[:10]}`.",
+                        }
+                elif time.monotonic() > appear_deadline:
+                    return {
+                        "ok": False,
+                        "status": "timeout",
+                        "conclusion": "missing",
+                        "html_url": last_url,
+                        "detail": f"GitHub Action `{cfg.ci_check_name}` did not appear for `{sha[:10]}` within 180s.",
+                    }
+        except Exception as exc:
+            LOG.warning("Error polling check-runs for %s: %s", sha[:10], exc)
+
+        time.sleep(poll_interval)
+
+    return {
+        "ok": False,
+        "status": "timeout",
+        "conclusion": "timeout",
+        "html_url": last_url,
+        "detail": (
+            f"Timed out after {cfg.ci_wait_timeout_seconds}s waiting for `{cfg.ci_check_name}` "
+            f"on `{sha[:10]}` (last state: {last_status})."
+        ),
+    }
+
+
+def delete_remote_branch(cfg: Config, branch: str) -> None:
+    """Delete a remote branch on origin if it exists."""
+    check = run_cmd(
+        ["git", "ls-remote", "--heads", "origin", branch],
+        cwd=cfg.repo_dir,
+        check=False,
+        timeout=60.0,
+    )
+    if check.returncode == 0 and check.stdout.strip():
+        LOG.info("Deleting remote branch origin/%s", branch)
+        run_cmd(
+            ["git", "push", "origin", "--delete", branch],
+            cwd=cfg.repo_dir,
+            check=False,
+            timeout=60.0,
+        )
+
+
+def invoke_agy_prompt(
+    cfg: Config,
+    worktree_dir: Path,
+    prompt: str,
+    *,
+    timeout_str: str | None = None,
+    subprocess_timeout: float | None = None,
+) -> str:
+    cmd = [
+        cfg.agy_bin,
+        "--model",
+        cfg.agy_model,
+        "--dangerously-skip-permissions",
+        "--print-timeout",
+        timeout_str or cfg.agy_timeout,
+        "--output-format",
+        "json",
+        "--add-dir",
+        str(cfg.state_dir),
+        "-p",
+        prompt,
+    ]
+    proc = run_cmd(
+        cmd,
+        cwd=worktree_dir,
+        check=False,
+        timeout=subprocess_timeout or cfg.subprocess_timeout,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        raise RuntimeError(f"agy exited with {proc.returncode}: {detail[:500]}")
+    return parse_agy_json(proc.stdout)
+
+
+def run_agy_canary_prepare(cfg: Config, worktree_dir: Path, main_sha: str) -> dict[str, str]:
+    """Boot canary-node, sync origin/main, verify baseline, and take the pre-canary snapshot."""
+    prompt = f"""You are preparing `canary-node` (VMID 104 on `vault`, `10.1.23.208`) for a live NixOS flake update test.
+
+IMPORTANT GUARDRAILS:
+- Do NOT edit any repository files and do NOT run `git` or `gh` commands.
+- Use `Executor` tools from the `homelab-canary` app (discover them via `tools.search` / `skills`).
+- If `homelab-canary` is not installed or its Proxmox account is not linked in `Executor`, do NOT fail: immediately return `READY` -> `SKIPPED` with the exact reason.
+
+STEPS:
+1. Check `vmStatus` and `listSnapshots` on `homelab-canary`. If a stale `pre-canary` snapshot exists from a previous crashed run, delete it with `deleteSnapshot`.
+2. Start `canary-node` with `startVm({{ waitForComin: true, timeoutSeconds: 90 }})`. If `pending` is true, poll `cominStatus` until reachable (up to ~3 minutes).
+3. Wait for `Comin` to be synced to `origin/main` (`{main_sha}`) using `waitCominCommit({{ expectedCommit: "{main_sha}", timeoutSeconds: 60 }})` (repeat up to 6 times if `state` is `"pending"`).
+4. Run `verifyCanaryHealth({{ expectedCommit: "{main_sha}" }})` to confirm baseline health.
+5. Create a temporary pre-test snapshot: `createSnapshot({{ snapname: "pre-canary" }})`.
+6. Keep `canary-node` running so the wrapper can push `testing-canary-node` next. If any step above fails (not skipped), delete `pre-canary` if created and call `shutdownVm` before returning `FAILED`.
+
+Return EXACTLY these delimited blocks:
+<<<CANARY_PREPARE_STATUS>>>
+READY | FAILED | SKIPPED
+<<<END_CANARY_PREPARE_STATUS>>>
+<<<CANARY_PREPARE_DETAIL>>>
+<concise 1-3 sentence English explanation in pragmatic ASD-STE100 style>
+<<<END_CANARY_PREPARE_DETAIL>>>
+"""
+    LOG.info("Preparing canary-node baseline (main SHA %s)", main_sha[:10])
+    response = invoke_agy_prompt(
+        cfg,
+        worktree_dir,
+        prompt,
+        timeout_str=cfg.agy_canary_timeout,
+        subprocess_timeout=cfg.canary_subprocess_timeout,
+    )
+    status = (extract_tagged_block(response, "CANARY_PREPARE_STATUS") or "FAILED").strip().upper()
+    if status not in {"READY", "FAILED", "SKIPPED"}:
+        status = "FAILED"
+    detail = (
+        extract_tagged_block(response, "CANARY_PREPARE_DETAIL")
+        or response.strip()[:500]
+        or "No detail returned."
+    )
+    return {"status": status, "detail": detail}
+
+
+def run_agy_canary_verify(
+    cfg: Config, worktree_dir: Path, target_sha: str, attempt: int
+) -> dict[str, str]:
+    """Wait for Comin switch on testing-canary-node, test reboot, verify health, and clean up VM."""
+    prompt = f"""Use `.agents/skills/homelab-flake-update/SKILL.md` and `Executor`'s `homelab-canary` skill to verify commit `{target_sha}` on `canary-node` (attempt {attempt + 1}).
+
+`origin/{cfg.canary_branch}` now points to `{target_sha}` and the `pre-canary` snapshot is already created.
+
+IMPORTANT GUARDRAILS:
+- Do NOT edit any repository files and do NOT run `git` or `gh` commands.
+- Always run cleanup (`rollbackSnapshot`, `deleteSnapshot`, `shutdownVm`, and confirm `vmStatus.status == "stopped"`) BEFORE returning, whether verification passes or fails.
+- Write all English output in pragmatic ASD-STE100 style.
+
+STEPS:
+1. Poll `waitCominCommit({{ expectedCommit: "{target_sha}", timeoutSeconds: 60 }})` up to 10 times (about 10 minutes total) until `state` is `"deployed"` or `"failed"`.
+2. If `"deployed"`, run `verifyCanaryHealth({{ expectedCommit: "{target_sha}" }})`.
+3. If `comin.needToReboot` is `true`, call `rebootVm({{ timeoutSeconds: 100 }})`, confirm `rebooted` is `true` and `newBootId != oldBootId`, and run `verifyCanaryHealth({{ expectedCommit: "{target_sha}" }})` again after reboot.
+4. Query `Executor`'s `homelab-logs` (`queryLogs` with `host: "canary-node"`, `since: "30m"`, `severity: "error"`) to check for service or container errors (especially if any step failed).
+5. ALWAYS clean up:
+   - `rollbackSnapshot({{ snapname: "pre-canary" }})`
+   - `deleteSnapshot({{ snapname: "pre-canary" }})`
+   - `shutdownVm({{ timeoutSeconds: 90, forceStopOnTimeout: true }})`
+   - Confirm `vmStatus` reports `stopped`.
+
+Return EXACTLY these delimited blocks:
+<<<CANARY_STATUS>>>
+PASSED | FAILED
+<<<END_CANARY_STATUS>>>
+<<<CANARY_REBOOT_TESTED>>>
+yes | no
+<<<END_CANARY_REBOOT_TESTED>>>
+<<<CANARY_CLEANED_UP>>>
+yes | no
+<<<END_CANARY_CLEANED_UP>>>
+<<<CANARY_REPORT>>>
+<concise Markdown bullet list summarizing Comin switch, reboot test, kernel/boot_id, synthetic workloads (systemd, Agenix, canary-probe, cAdvisor, Garage, Samba, Avahi), Loki error check, and snapshot/shutdown cleanup>
+<<<END_CANARY_REPORT>>>
+<<<CANARY_DIAGNOSIS>>>
+<if FAILED: concrete root cause, exact failing checks, and relevant Loki/Comin error lines; if PASSED: "None.">
+<<<END_CANARY_DIAGNOSIS>>>
+"""
+    LOG.info("Running canary verification for %s (attempt %d)", target_sha[:10], attempt + 1)
+    response = invoke_agy_prompt(
+        cfg,
+        worktree_dir,
+        prompt,
+        timeout_str=cfg.agy_canary_timeout,
+        subprocess_timeout=cfg.canary_subprocess_timeout,
+    )
+    status = (extract_tagged_block(response, "CANARY_STATUS") or "FAILED").strip().upper()
+    if status not in {"PASSED", "FAILED"}:
+        status = "FAILED"
+    reboot_tested = (extract_tagged_block(response, "CANARY_REBOOT_TESTED") or "no").strip().lower()
+    cleaned_up = (extract_tagged_block(response, "CANARY_CLEANED_UP") or "no").strip().lower()
+    report_md = extract_tagged_block(response, "CANARY_REPORT") or response.strip()[:1200]
+    diagnosis = extract_tagged_block(response, "CANARY_DIAGNOSIS") or (
+        "None." if status == "PASSED" else response.strip()[:1200]
+    )
+    return {
+        "status": status,
+        "reboot_tested": reboot_tested,
+        "cleaned_up": cleaned_up,
+        "report": report_md,
+        "diagnosis": diagnosis,
+    }
+
+
+def run_agy_canary_cleanup(cfg: Config, worktree_dir: Path) -> None:
+    """Best-effort emergency cleanup to roll back snapshot and power off canary-node."""
+    prompt = """Emergency cleanup for `canary-node` (VMID 104 on `vault`) via `Executor`'s `homelab-canary` app.
+Do NOT edit files or run `git`.
+1. Call `listSnapshots`. If `pre-canary` exists, call `rollbackSnapshot({ snapname: "pre-canary" })` and `deleteSnapshot({ snapname: "pre-canary" })`.
+2. Call `shutdownVm({ timeoutSeconds: 90, forceStopOnTimeout: true })`.
+3. Confirm `vmStatus` is `stopped` and reply with one short line."""
+    try:
+        LOG.warning("Running emergency canary-node cleanup via agy")
+        invoke_agy_prompt(cfg, worktree_dir, prompt, timeout_str="5m", subprocess_timeout=360.0)
+    except Exception as exc:
+        LOG.warning("Emergency canary cleanup failed (45m auto-shutdown timer remains active): %s", exc)
+
+
+def run_agy_canary_autofix(
+    cfg: Config,
+    worktree_dir: Path,
+    attempt: int,
+    diagnosis: str,
+    canary_report: str,
+    evidence_md: str,
+) -> dict[str, str]:
+    """Ask agy to fix NixOS config/module issues causing a canary failure without touching flake.lock."""
+    prompt = f"""You are fixing a live `canary-node` failure during the weekly NixOS flake update (fix attempt {attempt} of {cfg.canary_max_fix_attempts}) in `{worktree_dir}`.
+
+STRICT GUARDRAILS (enforced deterministically by the wrapper):
+- ONLY edit NixOS configuration or module files under `NixOS/` (and docs if directly affected).
+- NEVER modify, pin, or revert `NixOS/flake.lock`.
+- NEVER modify `.github/workflows/*`.
+- Do NOT run `git commit` or `git push`. The wrapper validates `./NixOS/check-nodes.sh`, commits, pushes, waits for `runner-node`, and re-tests.
+- If the failure is an unfixable upstream package regression that would require reverting or pinning a flake input, make NO edits and return `FIX_APPLIED: no` with a clear diagnosis.
+
+## Canary Report
+{canary_report}
+
+## Canary Diagnosis
+{diagnosis}
+
+## Flake Update Evidence (Excerpt)
+{evidence_md[:6000]}
+
+Return EXACTLY these delimited blocks:
+<<<FIX_APPLIED>>>
+yes | no
+<<<END_FIX_APPLIED>>>
+<<<FIX_SUMMARY>>>
+<concise 1-3 sentence English summary of what was fixed, or why no safe config fix is possible>
+<<<END_FIX_SUMMARY>>>
+"""
+    LOG.info("Invoking agy auto-fix (attempt %d/%d)", attempt, cfg.canary_max_fix_attempts)
+    response = invoke_agy_prompt(
+        cfg,
+        worktree_dir,
+        prompt,
+        timeout_str=cfg.agy_timeout,
+        subprocess_timeout=cfg.subprocess_timeout,
+    )
+    applied = (extract_tagged_block(response, "FIX_APPLIED") or "no").strip().lower()
+    summary = extract_tagged_block(response, "FIX_SUMMARY") or response.strip()[:500]
+    return {"applied": applied, "summary": summary}
+
+
+def validate_and_commit_autofix(
+    cfg: Config,
+    worktree_dir: Path,
+    attempt: int,
+    nix_env: dict[str, str],
+) -> tuple[bool, str, list[str]]:
+    """Enforce auto-fix scope guardrails, run check-nodes.sh, and commit if valid."""
+    status_proc = run_cmd(["git", "status", "--porcelain"], cwd=worktree_dir)
+    raw_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
+    if not raw_lines:
+        return False, "No files modified by auto-fix.", []
+
+    changed_files: list[str] = []
+    for line in raw_lines:
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1].strip()
+        changed_files.append(path)
+
+    for path in changed_files:
+        if path == "NixOS/flake.lock":
+            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
+            run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
+            return False, "Auto-fix attempted to modify NixOS/flake.lock (forbidden by guardrail).", changed_files
+        if path.startswith(".github/workflows/"):
+            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
+            run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
+            return False, f"Auto-fix attempted to modify {path} (forbidden by guardrail).", changed_files
+        if not (path.startswith("NixOS/") or path.startswith("docs/") or path == "README.md"):
+            run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
+            run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
+            return False, f"Auto-fix modified out-of-scope file {path}.", changed_files
+
+    eval_ok, eval_out, failed_nodes = run_check_nodes(worktree_dir, nix_env=nix_env)
+    if not eval_ok:
+        run_cmd(["git", "reset", "--hard", "HEAD"], cwd=worktree_dir, check=False)
+        run_cmd(["git", "clean", "-fd"], cwd=worktree_dir, check=False)
+        return (
+            False,
+            f"Auto-fix failed `./NixOS/check-nodes.sh` ({', '.join(failed_nodes) or eval_out[-300:]}); reverted.",
+            changed_files,
+        )
+
+    run_cmd(["git", "add", "--all"], cwd=worktree_dir)
+    run_cmd(
+        ["git", "commit", "-m", f"fix(nixos): resolve canary failure (attempt {attempt})"],
+        cwd=worktree_dir,
+        extra_env=git_commit_env(cfg),
+    )
+    run_cmd(
+        ["git", "push", "origin", f"HEAD:refs/heads/{cfg.pr_branch}"],
+        cwd=worktree_dir,
+        timeout=120.0,
+    )
+    return True, f"Committed and pushed fix ({', '.join(changed_files)}).", changed_files
+
+
+def update_pr_risk_header(pr_body: str, risk_line: str) -> str:
+    if re.search(r"(?im)^\*\*Risk:\*\*", pr_body):
+        return re.sub(r"(?im)^\*\*Risk:\*\*.*$", f"**Risk:** {risk_line}", pr_body, count=1)
+    return f"**Risk:** {risk_line}\n\n{pr_body}"
+
+
+def append_canary_section(pr_body: str, section_md: str) -> str:
+    marker_re = re.compile(r"\n## Canary Verification\b.*", re.DOTALL)
+    cleaned = marker_re.sub("", pr_body).rstrip()
+    return f"{cleaned}\n\n## Canary Verification\n{section_md.strip()}\n"
+
+
+def enforce_canary_or_ci_risk(
+    analysis: dict[str, str],
+    *,
+    ci_failed: bool,
+    canary_status: str,
+    reason: str,
+) -> dict[str, str]:
+    if not ci_failed and canary_status != "FAILED":
+        return analysis
+    score = parse_risk_score(analysis["risk"])
+    if score is None or score < 9:
+        new_risk = f"10/10 — {reason}"
+        analysis["risk"] = new_risk
+        analysis["pr_body"] = update_pr_risk_header(analysis["pr_body"], new_risk)
+    tag = "[CI FAILED]" if ci_failed else "[CANARY FAILED]"
+    if tag not in analysis["pr_title"] and "[EVAL FAILED]" not in analysis["pr_title"]:
+        analysis["pr_title"] = f"{analysis['pr_title']} {tag}"
+    return analysis
+
+
 def find_open_pr(gh_http: httpx.Client, cfg: Config) -> dict[str, Any] | None:
     resp = gh_http.get(
         f"/repos/{cfg.github_repo}/pulls",
@@ -827,6 +1253,8 @@ def send_matrix_notification(
     pr_obj: dict[str, Any],
     created: bool,
     check_ok: bool,
+    ci_status: str,
+    canary_status: str,
     risk: str,
     summary_de: str,
 ) -> None:
@@ -836,12 +1264,31 @@ def send_matrix_notification(
 
     if not check_ok:
         icon = "❌ NixOS Flake-Update PR (Eval fehlgeschlagen)"
+    elif ci_status in {"failed", "timeout"}:
+        icon = "❌ NixOS Flake-Update PR (CI fehlgeschlagen)"
+    elif canary_status == "FAILED":
+        icon = "❌ NixOS Flake-Update PR (Canary fehlgeschlagen)"
     elif created:
         icon = "🚀 NixOS Flake-Update PR erstellt"
     else:
         icon = "🔄 NixOS Flake-Update PR aktualisiert"
 
-    check_str = "✅ check-nodes.sh bestanden" if check_ok else "❌ check-nodes.sh fehlgeschlagen"
+    check_parts = [
+        "✅ check-nodes.sh bestanden" if check_ok else "❌ check-nodes.sh fehlgeschlagen",
+    ]
+    if ci_status == "passed":
+        check_parts.append("✅ runner-node CI bestanden")
+    elif ci_status in {"failed", "timeout"}:
+        check_parts.append(f"❌ runner-node CI ({ci_status})")
+
+    if canary_status == "PASSED":
+        check_parts.append("✅ canary-node bestanden")
+    elif canary_status == "FAILED":
+        check_parts.append("❌ canary-node fehlgeschlagen")
+    elif canary_status == "SKIPPED":
+        check_parts.append("⏭️ canary-node übersprungen")
+
+    check_str = " | ".join(check_parts)
     plain = (
         f"{icon}: #{pr_num} — {pr_title}\n"
         f"Risk: {risk}\n"
@@ -924,9 +1371,18 @@ def main() -> int:
         timeout=httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0),
     )
 
+    canary_branch_pushed = False
+    canary_vm_dirty = False
+
     try:
         LOG.info("Fetching origin in %s", cfg.repo_dir)
         run_cmd(["git", "fetch", "origin", "--prune"], cwd=cfg.repo_dir, timeout=120.0)
+
+        main_sha = run_cmd(
+            ["git", "rev-parse", f"origin/{cfg.base_branch}"],
+            cwd=cfg.repo_dir,
+            timeout=30.0,
+        ).stdout.strip()
 
         cleanup_worktree(cfg)
         LOG.info("Creating detached worktree at %s from origin/%s", cfg.worktree_dir, cfg.base_branch)
@@ -1042,18 +1498,10 @@ def main() -> int:
         run_cmd(
             ["git", "commit", "-m", commit_msg],
             cwd=cfg.worktree_dir,
-            extra_env={
-                "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", cfg.bot_user),
-                "GIT_AUTHOR_EMAIL": os.environ.get(
-                    "GIT_AUTHOR_EMAIL", f"{cfg.bot_user}@users.noreply.github.com"
-                ),
-                "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", cfg.bot_user),
-                "GIT_COMMITTER_EMAIL": os.environ.get(
-                    "GIT_COMMITTER_EMAIL", f"{cfg.bot_user}@users.noreply.github.com"
-                ),
-            },
+            extra_env=git_commit_env(cfg),
         )
-        LOG.info("Pushing commit to origin/%s", cfg.pr_branch)
+        pr_head_sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=cfg.worktree_dir).stdout.strip()
+        LOG.info("Pushing commit %s to origin/%s", pr_head_sha[:10], cfg.pr_branch)
         run_cmd(
             ["git", "push", "--force", "origin", f"HEAD:refs/heads/{cfg.pr_branch}"],
             cwd=cfg.worktree_dir,
@@ -1081,24 +1529,289 @@ def main() -> int:
             analysis["pr_body"],
         )
         LOG.info(
-            "%s PR #%s (%s) — Risk: %s",
+            "%s PR #%s (%s) — initial Risk: %s",
             "Opened" if created else "Updated",
             pr_obj.get("number"),
             pr_obj.get("html_url"),
             analysis["risk"],
         )
 
+        ci_status = "skipped"
+        canary_status = "SKIPPED"
+        canary_notes: list[str] = []
+        pr_needs_update = False
+
+        if not check_ok:
+            canary_notes.append(
+                "- Skipped `runner-node` CI wait and `canary-node` test because local `./NixOS/check-nodes.sh` failed."
+            )
+        elif not cfg.canary_enabled:
+            canary_notes.append("- Live `canary-node` verification is disabled (`CANARY_ENABLED=false`).")
+        else:
+            ci_res = wait_for_ci_check(gh_http, cfg, pr_head_sha)
+            ci_status = str(ci_res["status"])
+            if not ci_res["ok"]:
+                canary_status = "SKIPPED"
+                canary_notes.append(f"- ❌ {ci_res['detail']}")
+                canary_notes.append("- Skipped `canary-node` test because `nixos-check.yml` did not pass.")
+                analysis = enforce_canary_or_ci_risk(
+                    analysis,
+                    ci_failed=True,
+                    canary_status=canary_status,
+                    reason=str(ci_res["detail"]),
+                )
+                analysis["summary_de"] = (
+                    f"{analysis['summary_de']} CI-Prüfung auf `runner-node` schlug fehl ({ci_status}); "
+                    "Canary-Test wurde übersprungen."
+                )
+                pr_needs_update = True
+            else:
+                canary_notes.append(f"- ✅ {ci_res['detail']}")
+                fix_history: list[str] = []
+
+                for attempt in range(cfg.canary_max_fix_attempts + 1):
+                    # Ensure testing-canary-node does not exist before syncing main and taking pre-canary snapshot.
+                    delete_remote_branch(cfg, cfg.canary_branch)
+
+                    try:
+                        prep = run_agy_canary_prepare(cfg, cfg.worktree_dir, main_sha)
+                    except Exception as exc:
+                        LOG.exception("Canary prepare crashed")
+                        canary_vm_dirty = True
+                        canary_status = "FAILED"
+                        canary_notes.append(f"- ❌ Canary baseline setup crashed: `{str(exc)[:300]}`")
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason="canary-node baseline preparation crashed before testing.",
+                        )
+                        pr_needs_update = True
+                        break
+
+                    if prep["status"] == "SKIPPED":
+                        canary_status = "SKIPPED"
+                        canary_notes.append(f"- ⏭️ Canary skipped: {prep['detail']}")
+                        pr_needs_update = True
+                        break
+
+                    if prep["status"] != "READY":
+                        canary_status = "FAILED"
+                        canary_notes.append(f"- ❌ Canary baseline setup failed: {prep['detail']}")
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason="canary-node failed baseline preparation before switching.",
+                        )
+                        pr_needs_update = True
+                        break
+
+                    canary_vm_dirty = True
+                    LOG.info("Pushing %s to origin/%s", pr_head_sha[:10], cfg.canary_branch)
+                    run_cmd(
+                        ["git", "push", "--force", "origin", f"HEAD:refs/heads/{cfg.canary_branch}"],
+                        cwd=cfg.worktree_dir,
+                        timeout=120.0,
+                    )
+                    canary_branch_pushed = True
+
+                    try:
+                        verify = run_agy_canary_verify(cfg, cfg.worktree_dir, pr_head_sha, attempt)
+                    except Exception as exc:
+                        LOG.exception("Canary verify crashed")
+                        canary_status = "FAILED"
+                        canary_notes.append(f"- ❌ Canary verification crashed: `{str(exc)[:300]}`")
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason="canary-node verification crashed unexpectedly.",
+                        )
+                        pr_needs_update = True
+                        break
+
+                    if verify["cleaned_up"] == "yes":
+                        canary_vm_dirty = False
+
+                    delete_remote_branch(cfg, cfg.canary_branch)
+                    canary_branch_pushed = False
+
+                    if verify["status"] == "PASSED":
+                        canary_status = "PASSED"
+                        canary_notes.append(
+                            f"- ✅ **Canary Passed** on `canary-node` (`10.1.23.208`, VMID `104`, "
+                            f"commit `{pr_head_sha[:10]}`, reboot tested: `{verify['reboot_tested']}`)."
+                        )
+                        canary_notes.append(verify["report"])
+                        if fix_history:
+                            canary_notes.append("### Auto-Fix Attempts Applied")
+                            canary_notes.extend(fix_history)
+                            analysis["summary_de"] = (
+                                f"{analysis['summary_de']} Canary-Test auf `canary-node` nach "
+                                f"{len(fix_history)} automatischem Fix bestanden."
+                            )
+                        else:
+                            analysis["summary_de"] = (
+                                f"{analysis['summary_de']} Canary-Test auf `canary-node` bestanden "
+                                f"(Reboot getestet: {verify['reboot_tested']})."
+                            )
+                        pr_needs_update = True
+                        break
+
+                    # Canary failed on this attempt
+                    canary_status = "FAILED"
+                    attempt_label = f"Attempt {attempt + 1}"
+                    if attempt >= cfg.canary_max_fix_attempts:
+                        canary_notes.append(
+                            f"- ❌ **Canary Failed** on `{pr_head_sha[:10]}` after {attempt} auto-fix attempt(s)."
+                        )
+                        canary_notes.append(verify["report"])
+                        canary_notes.append(f"### Diagnosis\n{verify['diagnosis']}")
+                        if fix_history:
+                            canary_notes.append("### Auto-Fix Attempts")
+                            canary_notes.extend(fix_history)
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason=f"Live canary-node verification failed after {attempt} auto-fix attempt(s).",
+                        )
+                        analysis["summary_de"] = (
+                            f"{analysis['summary_de']} Canary-Test auf `canary-node` fehlgeschlagen "
+                            f"(nach {attempt} Fix-Versuchen). Bitte Diagnose im PR prüfen."
+                        )
+                        pr_needs_update = True
+                        break
+
+                    # Attempt bounded NixOS config/module auto-fix
+                    fix_num = attempt + 1
+                    try:
+                        fix_res = run_agy_canary_autofix(
+                            cfg,
+                            cfg.worktree_dir,
+                            fix_num,
+                            verify["diagnosis"],
+                            verify["report"],
+                            evidence_md,
+                        )
+                    except Exception as exc:
+                        fix_history.append(f"- {attempt_label} auto-fix crashed: `{str(exc)[:250]}`")
+                        canary_notes.append(f"- ❌ **Canary Failed** on `{pr_head_sha[:10]}`.")
+                        canary_notes.append(verify["report"])
+                        canary_notes.append(f"### Diagnosis\n{verify['diagnosis']}")
+                        canary_notes.append("### Auto-Fix Attempts")
+                        canary_notes.extend(fix_history)
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason="Live canary-node test failed and auto-fix crashed.",
+                        )
+                        analysis["summary_de"] = (
+                            f"{analysis['summary_de']} Canary-Test fehlgeschlagen und Auto-Fix abgebrochen."
+                        )
+                        pr_needs_update = True
+                        break
+
+                    if fix_res["applied"] != "yes":
+                        fix_history.append(f"- Fix {fix_num} declined: {fix_res['summary']}")
+                        canary_notes.append(f"- ❌ **Canary Failed** on `{pr_head_sha[:10]}` (no safe config fix).")
+                        canary_notes.append(verify["report"])
+                        canary_notes.append(f"### Diagnosis\n{verify['diagnosis']}")
+                        canary_notes.append("### Auto-Fix Attempts")
+                        canary_notes.extend(fix_history)
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason="Live canary-node test failed; no safe NixOS config fix was possible without reverting flake.lock.",
+                        )
+                        analysis["summary_de"] = (
+                            f"{analysis['summary_de']} Canary-Test auf `canary-node` fehlgeschlagen; "
+                            "kein sicherer Konfig-Fix ohne Flake-Revert möglich."
+                        )
+                        pr_needs_update = True
+                        break
+
+                    committed, commit_detail, _ = validate_and_commit_autofix(
+                        cfg, cfg.worktree_dir, fix_num, nix_env
+                    )
+                    if not committed:
+                        fix_history.append(f"- Fix {fix_num} rejected: {commit_detail}")
+                        canary_notes.append(f"- ❌ **Canary Failed** on `{pr_head_sha[:10]}`.")
+                        canary_notes.append(verify["report"])
+                        canary_notes.append(f"### Diagnosis\n{verify['diagnosis']}")
+                        canary_notes.append("### Auto-Fix Attempts")
+                        canary_notes.extend(fix_history)
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=False,
+                            canary_status="FAILED",
+                            reason=f"Live canary-node test failed and auto-fix was rejected: {commit_detail}",
+                        )
+                        analysis["summary_de"] = (
+                            f"{analysis['summary_de']} Canary-Test fehlgeschlagen; Auto-Fix verworfen."
+                        )
+                        pr_needs_update = True
+                        break
+
+                    pr_head_sha = run_cmd(["git", "rev-parse", "HEAD"], cwd=cfg.worktree_dir).stdout.strip()
+                    fix_history.append(
+                        f"- Fix {fix_num} (`{pr_head_sha[:10]}`): {fix_res['summary']} ({commit_detail})"
+                    )
+
+                    ci_retry = wait_for_ci_check(gh_http, cfg, pr_head_sha)
+                    ci_status = str(ci_retry["status"])
+                    if not ci_retry["ok"]:
+                        canary_notes.append(f"- ❌ {ci_retry['detail']}")
+                        canary_notes.append("### Auto-Fix Attempts")
+                        canary_notes.extend(fix_history)
+                        analysis = enforce_canary_or_ci_risk(
+                            analysis,
+                            ci_failed=True,
+                            canary_status="FAILED",
+                            reason=str(ci_retry["detail"]),
+                        )
+                        analysis["summary_de"] = (
+                            f"{analysis['summary_de']} Auto-Fix scheiterte an der `runner-node` CI-Prüfung."
+                        )
+                        pr_needs_update = True
+                        break
+
+        if pr_needs_update and canary_notes:
+            analysis["pr_body"] = append_canary_section(analysis["pr_body"], "\n".join(canary_notes))
+            pr_obj, _ = upsert_pull_request(
+                gh_http,
+                cfg,
+                pr_obj,
+                analysis["pr_title"],
+                analysis["pr_body"],
+            )
+            LOG.info(
+                "Updated PR #%s with canary result (%s) — final Risk: %s",
+                pr_obj.get("number"),
+                canary_status,
+                analysis["risk"],
+            )
+
         send_matrix_notification(
             cfg=cfg,
             pr_obj=pr_obj,
             created=created,
             check_ok=check_ok,
+            ci_status=ci_status,
+            canary_status=canary_status,
             risk=analysis["risk"],
             summary_de=analysis["summary_de"],
         )
         return 0
 
     finally:
+        if canary_branch_pushed:
+            delete_remote_branch(cfg, cfg.canary_branch)
+        if canary_vm_dirty and cfg.worktree_dir.exists():
+            run_agy_canary_cleanup(cfg, cfg.worktree_dir)
         cleanup_worktree(cfg)
         gh_http.close()
 

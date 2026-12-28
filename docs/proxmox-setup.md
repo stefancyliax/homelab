@@ -200,6 +200,27 @@ When deploying new VMs, apply the following baseline configuration:
 | QEMU Guest Agent | Enabled | Must be enabled both in the Proxmox UI and inside the guest OS (configured in `common.nix` for NixOS nodes). |
 | Firmware | OVMF (UEFI), machine `q35` | For all new VMs: EFI disk on `local-lvm`, "Pre-Enroll keys" unticked (Secure Boot would reject systemd-boot). The NixOS template (`nodes/nixos-base/`) is built this way. Existing VMs stay on SeaBIOS with GRUB; migrating them is not worth the effort. |
 
+## Canary VM API Token (`vault`)
+
+`Executor`'s `homelab-canary` app controls `canary-node` (VMID `104` on `vault`) over `https://vault.home.stefancyliax.de/api2/json`. Create a dedicated, least-privilege API token on `vault` so automation cannot touch any other VM:
+
+1. Create a role `CanaryControl` with `VM.Audit`, `VM.PowerMgmt`, `VM.Snapshot`, and `VM.Snapshot.Rollback`:
+   ```bash
+   pveum role add CanaryControl -privs "VM.Audit VM.PowerMgmt VM.Snapshot VM.Snapshot.Rollback"
+   ```
+2. Create a user `canary@pve` and an API token with Privilege Separation enabled:
+   ```bash
+   pveum user add canary@pve
+   pveum user token add canary@pve executor --privsep 1
+   ```
+3. Copy the token secret immediately because Proxmox shows it only once.
+4. Restrict both the user and the token strictly to `/vms/104`:
+   ```bash
+   pveum acl modify /vms/104 -user canary@pve -role CanaryControl
+   pveum acl modify /vms/104 -token 'canary@pve!executor' -role CanaryControl
+   ```
+5. Link `canary@pve!executor` and its secret in `Executor`'s `homelab-canary` app.
+
 ## HAOS VM
 
 The Home Assistant Operating System is actively running as a dedicated VM attached to the IoT VLAN. See [home-assistant.md](home-assistant.md) for details.

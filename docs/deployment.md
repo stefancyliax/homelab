@@ -141,12 +141,38 @@ A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner in
 
 ### Weekly Flake Updates (`nixos-flake-updater`)
 
-Weekly NixOS flake updates are handled declaratively on `agent-node` by `NixOS/modules/nixos-flake-updater.nix` (replacing the retired `.github/workflows/update-runner.yml` workflow):
+`agent-node` runs weekly NixOS flake updates declaratively through `NixOS/modules/nixos-flake-updater.nix`:
 
-- **Schedule:** Every Sunday at 08:00 `Europe/Berlin` (`Persistent = true`), running as `kay`.
-- **Scope:** Updates all lockfile inputs (`nixpkgs`, `nixpkgs-unstable`, `nixpkgs-runner`, `nixpkgs-claude`, `agenix`, `comin`) inside a temporary detached Git worktree so `/home/kay/workspace/homelab` stays clean and `chore/flake-update` never blocks `agy-github-worker`.
-- **Evidence & Risk Analysis:** Captures before/after per-node `nix eval` snapshots (kernel, `systemd`, Docker, Alloy, cAdvisor, Tailscale, Comin, Garage, Samba, Nvidia, `llama-swap`, `llama-cpp`, `github-runner`, `environment.systemPackages`, and `config.warnings`), runs `./NixOS/check-nodes.sh`, and invokes `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-flake-update/` to write an English breaking-change analysis and a `1–10` Risk assessment.
-- **Rolling PR & Notifications:** Opens or updates a single Ready-for-Review PR on `chore/flake-update` as `bot-stefancyliax` (automatically triggering `nixos-check.yml`), including failed evaluations clearly flagged as Risk `9–10` with error diagnosis. Posts a concise German summary with the Risk score and PR link to the `Homelab` Matrix room via `@agy`, and alerts `ntfy` (`homelab-alerts`) on unexpected runtime errors.
+- **Schedule:** The timer runs every Sunday at 08:00 `Europe/Berlin` (`Persistent = true`) as `kay`.
+- **Scope:** `updater.py` updates all `NixOS/flake.lock` inputs in a detached Git worktree so `/home/kay/workspace/homelab` stays clean.
+- **Static analysis & PR:** `updater.py` runs `./NixOS/check-nodes.sh`, captures per-node `nix eval` version and warning diffs, and runs `agy -p` (`gemini-4-neon-high`) with `.agents/skills/homelab-flake-update/`. It then opens or updates a Ready-for-Review PR on `chore/flake-update`.
+- **CI gate:** `updater.py` waits for the `check` GitHub Action (`nixos-check.yml`) on `runner-node` to pass for the PR head SHA. If `check` fails or times out, `updater.py` skips the canary run and sets `Risk` to `9–10/10`.
+- **Live canary verification:** After `check` passes, `agy` boots `canary-node` (`10.1.23.208`, VMID `104` on `vault`) through `Executor`'s `homelab-canary` app, syncs `main`, and creates a `pre-canary` snapshot. `updater.py` then pushes the PR commit to `testing-canary-node`. `agy` waits for `Comin` (`operation = "switch"`), verifies `canary-health` (`:18081/health`) and `cAdvisor` (`:9280/metrics`), reboots when `comin_need_to_reboot == 1`, and inspects `Loki` via `homelab-logs`.
+- **Bounded auto-fix:** If canary verification fails, `agy` may apply NixOS config or module fixes only (up to `2` retries). `updater.py` blocks edits to `NixOS/flake.lock` and `.github/workflows/*`, re-runs `./NixOS/check-nodes.sh`, pushes to `chore/flake-update`, waits for `runner-node` `check`, and re-tests. If failures persist, `updater.py` leaves the PR open with `Risk: 9–10/10`, `[CANARY FAILED]`, and a diagnosis.
+- **Cleanup & notifications:** In cleanup, `agy` rolls back and deletes `pre-canary` and shuts down `canary-node`. `updater.py` deletes `origin/testing-canary-node`, updates the PR with the canary outcome, and posts one German summary to the `Homelab` Matrix room via `@agy`. Unexpected service failures alert `ntfy` (`homelab-alerts`).
+
+#### Provisioning the Canary VM (`canary-node`)
+
+1. Clone the OVMF NixOS template on `vault` as VMID `104` (`4` vCPUs, `4 GB` RAM, `30 GB` thin disk on `local-lvm`, static DHCP IP `10.1.23.208`).
+2. Boot the VM and read its SSH host key:
+   ```bash
+   cat /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+3. Paste the host key into `NixOS/secrets.nix`, add `canary-node` to `secrets/github-pat.age`, and uncomment the two dummy canary secrets.
+4. Re-key `github-pat.age` and create the two dummy canary secrets:
+   ```bash
+   cd NixOS
+   nix run github:ryantm/agenix -- -r
+   printf 'canary-secret-ok\n' | nix run github:ryantm/agenix -- -e secrets/canary-secret.age
+   openssl rand -hex 32 | nix run github:ryantm/agenix -- -e secrets/canary-garage-rpc-secret.age
+   ```
+5. Commit and push to `main`, then bootstrap `canary-node`:
+   ```bash
+   sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#canary-node'
+   ```
+6. Create the least-privilege Proxmox API token on `vault` (see [proxmox-setup.md](proxmox-setup.md#canary-vm-api-token-vault)).
+7. Deploy `agent-tools-stack/executor-apps/homelab-canary/` to `Executor` and link the `Proxmox Vault Canary` app account.
+8. Verify `http://10.1.23.208:18081/health` returns HTTP `200`, then power `canary-node` off.
 
 ### Self-Hosted Runner
 

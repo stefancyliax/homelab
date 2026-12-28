@@ -9,8 +9,9 @@ Use this skill when `nixos-flake-updater` runs on `agent-node` to analyze a week
 
 ## Core Guardrails
 
-1. **Read-only analysis only:**
-   - Do **NOT** modify files, do **NOT** run `git commit` or `git push`, and do **NOT** create or edit GitHub PRs. The `nixos-flake-updater` wrapper handles all Git and GitHub operations deterministically.
+1. **Follow phase-specific edit boundaries:**
+   - **Analysis, canary prepare, and canary verify phases:** Do **NOT** modify files, commit, push, or edit GitHub PRs. `updater.py` handles all Git and GitHub operations deterministically.
+   - **Canary auto-fix phase (up to `2` attempts per run):** Edit only NixOS configuration or module files under `NixOS/` (and affected docs). Never modify, pin, or revert `NixOS/flake.lock`. Never modify `.github/workflows/*`. Never run `git commit` or `git push`.
 2. **Ground every claim in actual evidence and repo config:**
    - Read the structured evidence report provided in the prompt (updated inputs, per-node before/after package versions, `config.warnings` diff, `./NixOS/check-nodes.sh` output, and `comin`/`agenix` commit lists).
    - Inspect relevant files under `NixOS/` (`flake.nix`, `common.nix`, `modules/*.nix`, `nodes/*/configuration.nix`) and `docs/` (`architecture.md`, `deployment.md`, `gpu-worker.md`, `monitoring.md`) whenever a component changed so every breaking-change note maps directly to this homelab's actual configuration.
@@ -23,7 +24,7 @@ Use this skill when `nixos-flake-updater` runs on `agent-node` to analyze a week
 
 Cross-check every changed input and component against these real setup quirks:
 
-1. **Cluster-wide base (`NixOS/common.nix` — all 10 nodes):**
+1. **Cluster-wide base (`NixOS/common.nix` — all NixOS nodes including `canary-node`):**
    - **Kernel / `systemd` / `glibc`:** Note minor/major bumps and explicitly flag whether nodes will have a pending reboot after Comin deploys.
    - **Docker + cAdvisor (`services.cadvisor`):** Docker 29 uses the containerd snapshotter (`/run/docker/containerd/containerd.sock`), and cAdvisor relies on the default `k8s.io` containerd namespace quirk so its Docker factory claims containers by real name rather than hex ID. Flag major/minor Docker or cAdvisor bumps that could affect container metrics or daemon startup.
    - **Grafana Alloy (`services.alloy`):** Ships `systemd-journal` and Docker logs to Loki (`10.1.23.184:3100`) using `/etc/alloy/config.alloy`. Flag breaking config/block changes.
@@ -47,6 +48,18 @@ Cross-check every changed input and component against these real setup quirks:
    - Explain every newly introduced NixOS warning and its concrete fix path.
    - If `./NixOS/check-nodes.sh` failed, diagnose the exact root cause from the error trace, list which nodes failed, and suggest the concrete fix (noting `@bot-stefancyliax` can be mentioned on the PR to apply a fix).
 
+## Live Canary Verification (`canary-node`)
+
+After `updater.py` opens the PR and `nixos-check.yml` (`check`) passes on `runner-node`, `updater.py` runs live verification on `canary-node` (`10.1.23.208`, VMID `104` on `vault`) through `Executor`'s `homelab-canary` and `homelab-logs` apps:
+
+1. **Baseline prep:** Start `canary-node`, wait for `Comin` to sync `main`, verify baseline health, and create snapshot `pre-canary`.
+2. **Canary switch:** `updater.py` pushes the PR commit to `testing-canary-node`, which `canary-node` deploys with `operation = "switch"`.
+3. **Workload checks:** Run `verifyCanaryHealth` to test `systemd` units, `Agenix` mounts, `canary-probe` OCI container bind-mount, `cAdvisor` container naming, `Garage` (`pkgs.garage_2`), `Samba` (`catia fruit streams_xattr`), and `Avahi`.
+4. **Reboot test:** When `comin.needToReboot` is `true`, call `rebootVm` and re-run `verifyCanaryHealth` to validate `systemd-boot`, the new kernel, and post-reboot `/run/agenix` mounts.
+5. **Cleanup:** Always roll back `pre-canary`, delete `pre-canary`, and shut down `canary-node` before finishing.
+6. **Hardware-bound gaps:** Note that `canary-node` cannot test the `gpu-worker` Nvidia driver, CUDA `llama-cpp` builds, Intel iGPU passthrough, USB scanner passthrough, or bare-metal `nuc` hardware.
+7. **Auto-fix guardrails:** On failure, diagnose from `Comin`, `cAdvisor`, `:18081/health`, and `Loki`. Apply only safe NixOS config or module fixes (max `2` retries). If a failure needs reverting or pinning a flake input, decline the fix and leave the PR open with `Risk: 9–10/10`.
+
 ## Risk Assessment Rubric (`1–10`)
 
 Score the risk of merging this flake update to `main` (remembering Comin rolls it out automatically to every online node within 60 seconds):
@@ -55,9 +68,9 @@ Score the risk of merging this flake update to `main` (remembering Comin rolls i
 - **`3–4` (Low):** Routine `nixos-26.05` security/patch updates (e.g., kernel patch release, minor bugfix bumps); no config-sensitive service changes; zero new warnings; all nodes evaluate cleanly.
 - **`5–6` (Moderate):** Minor version bumps to core services (`docker`, `tailscale`, `alloy`, `cadvisor`, `comin`, `samba`, `garage`, `github-runner`) or `nixpkgs-unstable` bump triggering a `gpu-worker` CUDA rebuild of `llama-cpp` / `llama-swap` update; all nodes evaluate cleanly.
 - **`7–8` (High):** Kernel minor/major series change, Nvidia driver major bump, `systemd` or `glibc` major update, newly introduced NixOS deprecation `config.warnings`, or notable upstream behavioral changes in core infra (`comin`, `agenix`, Docker/cAdvisor, Tailscale, `llama-swap`).
-- **`9–10` (Critical / Do Not Merge As-Is):** `./NixOS/check-nodes.sh` failed on one or more nodes, failed NixOS assertions, removed options/packages, Comin/SSH/Tailscale/bootloader regressions, or manual migration steps required before Comin deploys.
+- **`9–10` (Critical / Do Not Merge As-Is):** `./NixOS/check-nodes.sh` failed on one or more nodes, `runner-node` `check` failed or timed out, live `canary-node` verification failed after retries, failed NixOS assertions, removed options/packages, Comin/SSH/Tailscale/bootloader regressions, or manual migration steps required before Comin deploys.
 
-**Hard rule:** If `./NixOS/check-nodes.sh` failed or any node has a failed assertion, the Risk score **MUST** be `9/10` or `10/10`.
+**Hard rule:** If `./NixOS/check-nodes.sh`, `runner-node` `check`, live `canary-node` verification, or any NixOS assertion failed, the Risk score **MUST** be `9/10` or `10/10`.
 
 ## Required Output Format
 

@@ -66,7 +66,7 @@ Use these canonical terms consistently across English and German outputs.
 
 - **Proxmox hosts:** `phil`, `vault`
 - **Physical NixOS nodes:** `gpu-worker`, `nuc`
-- **NixOS VMs:** `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `runner-node`, `frigate-node`
+- **NixOS VMs:** `infra-node`, `services-node`, `storage-node`, `agent-node`, `agent-tools-node`, `runner-node`, `frigate-node`, `canary-node`
 - **Appliance VMs:** `HAOS` (Home Assistant Operating System), `PDM` (Proxmox Datacenter Manager)
 
 ### Stacks and Core Services
