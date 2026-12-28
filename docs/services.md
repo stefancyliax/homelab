@@ -72,7 +72,7 @@ The general file shares are on `storage-node` (`10.1.23.65`), declared in `NixOS
 | `ha-backups` | Only `homeassistant` | `/mnt/data/ha-backups` |
 | `scratch` | Only `stefan`; not backed up | `/mnt/scratch` |
 
-SMB only, no NFS: it works on macOS, Linux, Windows and Android and has a login per user. To add a person, add them to `people` in the module, deploy, then set their share password once on the node with `sudo smbpasswd -a <username>`. NextExplorer reads the disk directly, bypassing the Samba logins, so it only gets `shared` and `media`.
+SMB only, no NFS: it works on macOS, Linux, Windows and Android and has a login per user. To add a person, add them to `people` in the module, deploy, then set their share password once on the node with `sudo smbpasswd -a <username>`. NextExplorer reads the disk directly, bypassing the Samba logins, so it only gets `shared` and `media`. The module disables Samba quota lookups with a dummy `get quota command` because the shares use Btrfs subvolumes.
 
 ### Paperless AI Integrations
 

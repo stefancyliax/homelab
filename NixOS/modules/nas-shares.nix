@@ -12,6 +12,11 @@ let
   people = [ ];
 
   members = [ "stefan" ] ++ people;
+
+  # Return "no quotas" so smbd skips sys_path_to_bdev() lookups on btrfs subvolumes.
+  noQuota = pkgs.writeShellScript "samba-no-quota" ''
+    echo 0 0 0 0 0 0 0
+  '';
 in
 {
   users.groups = {
@@ -73,6 +78,7 @@ in
         "map to guest" = "never";
         "load printers" = "no";
         "disable spoolss" = "yes";
+        "get quota command" = "${noQuota}";
         # macOS: keep Finder metadata in extended attributes instead of ._ files
         "vfs objects" = "catia fruit streams_xattr";
         "fruit:metadata" = "stream";
