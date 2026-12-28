@@ -55,7 +55,7 @@ After `updater.py` opens the PR and `nixos-check.yml` (`check`) passes on `runne
 1. **Baseline prep:** Start `canary-node`, wait for `Comin` to sync `main`, verify baseline health, and create snapshot `pre-canary`.
 2. **Canary switch:** `updater.py` pushes the PR commit to `testing-canary-node`, which `canary-node` deploys with `operation = "switch"`.
 3. **Workload checks:** Run `verifyCanaryHealth` to test `systemd` units, `Agenix` mounts, `canary-probe` OCI container bind-mount, `cAdvisor` container naming, `Garage` (`pkgs.garage_2`), `Samba` (`catia fruit streams_xattr`), and `Avahi`.
-4. **Reboot test:** When `comin.needToReboot` is `true`, call `rebootVm` and re-run `verifyCanaryHealth` to validate `systemd-boot`, the new kernel, and post-reboot `/run/agenix` mounts.
+4. **Reboot test:** Read `needToReboot` from `verifyCanaryHealth` (which compares `/run/booted-system` and `/run/current-system`, not `comin.needToReboot`). When `needToReboot` is `true`, call `rebootVm` and re-run `verifyCanaryHealth` to validate `systemd-boot`, the new kernel, and post-reboot `/run/agenix` mounts.
 5. **Cleanup:** Always roll back `pre-canary`, delete `pre-canary`, and shut down `canary-node` before finishing.
 6. **Hardware-bound gaps:** Note that `canary-node` cannot test the `gpu-worker` Nvidia driver, CUDA `llama-cpp` builds, Intel iGPU passthrough, USB scanner passthrough, or bare-metal `nuc` hardware.
 7. **Auto-fix guardrails:** On failure, diagnose from `Comin`, `cAdvisor`, `:18081/health`, and `Loki`. Apply only safe NixOS config or module fixes (max `2` retries). If a failure needs reverting or pinning a flake input, decline the fix and leave the PR open with `Risk: 9–10/10`.

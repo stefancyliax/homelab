@@ -33,7 +33,8 @@ Use this skill to test a NixOS commit on the on-demand `canary-node` VM (`10.1.2
    - Call `verifyCanaryHealth({ expectedCommit: "<target-sha>" })`.
    - Confirm `systemd`, core units, `Agenix`, `canary-probe`, `cAdvisor`, `Garage`, `Samba`, and `Avahi` all pass.
 6. **Run the kernel reboot test when needed.**
-   - If `comin.needToReboot` is `true`, call `rebootVm({ timeoutSeconds: 100 })`.
+   - Read `needToReboot` from `verifyCanaryHealth` (it compares `/run/booted-system` and `/run/current-system`; do not use `comin.needToReboot`).
+   - If `needToReboot` is `true`, call `rebootVm({ timeoutSeconds: 100 })`.
    - Confirm `rebooted` is `true` and `newBootId` differs from `oldBootId`.
    - Call `verifyCanaryHealth({ expectedCommit: "<target-sha>" })` again after reboot.
 7. **Inspect `Loki` logs for anomalies.**

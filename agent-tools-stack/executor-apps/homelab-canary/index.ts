@@ -390,6 +390,8 @@ type CanaryHealthPayload = {
   bootId: string;
   kernel: string;
   uptimeSeconds: number;
+  needToReboot: boolean;
+  rebootDiffs: string[];
   failedChecks: string[];
   checks: JsonVal;
   error: string;
@@ -410,6 +412,8 @@ async function readCanaryHealthEndpoint(ctx: AnyCtx): Promise<CanaryHealthPayloa
         bootId: "",
         kernel: "",
         uptimeSeconds: 0,
+        needToReboot: false,
+        rebootDiffs: [],
         failedChecks: ["invalid_json"],
         checks: {},
         error: `Non-JSON response (HTTP ${resp.status}): ${text.slice(0, 200)}`,
@@ -422,6 +426,8 @@ async function readCanaryHealthEndpoint(ctx: AnyCtx): Promise<CanaryHealthPayloa
       bootId: String(parsed.bootId ?? ""),
       kernel: String(parsed.kernel ?? ""),
       uptimeSeconds: Number(parsed.uptimeSeconds ?? 0),
+      needToReboot: Boolean(parsed.needToReboot),
+      rebootDiffs: Array.isArray(parsed.rebootDiffs) ? parsed.rebootDiffs.map(String) : [],
       failedChecks: Array.isArray(parsed.failedChecks) ? parsed.failedChecks.map(String) : [],
       checks: (parsed.checks ?? {}) as JsonVal,
       error: "",
@@ -434,6 +440,8 @@ async function readCanaryHealthEndpoint(ctx: AnyCtx): Promise<CanaryHealthPayloa
       bootId: "",
       kernel: "",
       uptimeSeconds: 0,
+      needToReboot: false,
+      rebootDiffs: [],
       failedChecks: ["unreachable"],
       checks: {},
       error: err instanceof Error ? err.message : String(err),
@@ -486,6 +494,8 @@ const HealthEndpointSchema = object({
   bootId: string(),
   kernel: string(),
   uptimeSeconds: number(),
+  needToReboot: boolean(),
+  rebootDiffs: array(string()),
   failedChecks: array(string()),
   checks: json(),
   error: string(),
@@ -986,7 +996,7 @@ const waitCominCommit = query(
             state: "deployed",
             failureStage: "",
             elapsedSeconds,
-            detail: `Comin deployed ${comin.commitId} (needToReboot=${comin.needToReboot}).`,
+            detail: `Comin deployed ${comin.commitId}. Run verifyCanaryHealth to check needToReboot and service health.`,
             comin,
           };
         }
@@ -1028,7 +1038,7 @@ const cadvisorCheck = query(
 const verifyCanaryHealth = query(
   {
     description:
-      "Run full canary-node verification across :18081/health (systemd, Agenix, OCI probe, Garage, Samba, Avahi), Comin :4243/metrics, and cAdvisor :9280/metrics.",
+      "Run full canary-node verification across :18081/health (systemd, Agenix, OCI probe, Garage, Samba, Avahi, and /run/booted-system vs /run/current-system needToReboot), Comin :4243/metrics, and cAdvisor :9280/metrics.",
     input: object({
       expectedCommit: string({
         description: "Optional Git SHA prefix to verify Comin is running.",
@@ -1043,6 +1053,8 @@ const verifyCanaryHealth = query(
       bootId: string(),
       kernel: string(),
       uptimeSeconds: number(),
+      needToReboot: boolean(),
+      rebootDiffs: array(string()),
       comin: CominSchema,
       cadvisor: CadvisorSchema,
       health: HealthEndpointSchema,
@@ -1104,6 +1116,8 @@ const verifyCanaryHealth = query(
       bootId: health.bootId,
       kernel: health.kernel,
       uptimeSeconds: health.uptimeSeconds,
+      needToReboot: health.needToReboot,
+      rebootDiffs: health.rebootDiffs,
       comin,
       cadvisor,
       health,

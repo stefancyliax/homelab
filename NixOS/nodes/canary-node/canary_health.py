@@ -71,6 +71,41 @@ def unit_state(unit: str) -> str:
     return out or "unknown"
 
 
+def detect_need_to_reboot(
+    booted_dir: Path = Path("/run/booted-system"),
+    current_dir: Path = Path("/run/current-system"),
+) -> dict[str, Any]:
+    """Compare booted vs current NixOS kernel, initrd, and kernel-modules paths.
+
+    Comin's `comin_need_to_reboot` gauge resets to 0 when Comin restarts itself
+    during a deployment, so canary-health derives reboot state directly from
+    `/run/booted-system` and `/run/current-system`.
+    """
+    booted_kernel = ""
+    current_kernel = ""
+    diffs: list[str] = []
+
+    for entry in ("kernel", "initrd", "kernel-modules"):
+        booted_path = booted_dir / entry
+        current_path = current_dir / entry
+        if not booted_path.exists() or not current_path.exists():
+            continue
+        booted_target = os.path.realpath(booted_path)
+        current_target = os.path.realpath(current_path)
+        if entry == "kernel":
+            booted_kernel = booted_target
+            current_kernel = current_target
+        if booted_target != current_target:
+            diffs.append(entry)
+
+    return {
+        "needToReboot": len(diffs) > 0,
+        "rebootDiffs": diffs,
+        "bootedKernelPath": booted_kernel,
+        "currentKernelPath": current_kernel,
+    }
+
+
 def read_boot_info() -> dict[str, Any]:
     boot_id = ""
     try:
@@ -87,6 +122,7 @@ def read_boot_info() -> dict[str, Any]:
         "kernel": os.uname().release,
         "hostname": os.uname().nodename,
         "uptimeSeconds": round(uptime_seconds, 1),
+        **detect_need_to_reboot(),
     }
 
 
