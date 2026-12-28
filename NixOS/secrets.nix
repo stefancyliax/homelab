@@ -17,6 +17,8 @@ let
   frigate-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDrdRmrQ21s1wYCd/PmvPa5HqfEASqkyE6MB2sCGRBxh";
   # Kept out of `systems` like the runner: only needs the Comin PAT.
   nuc = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIbdbrcniZxx/XIZXm0NzZnd+ard2In1X7pZ4RnQkU7C";
+  # Kept out of `systems` like the runner: runs no Hawser, only needs the Comin PAT and its gh hosts.yml.
+  dev-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINLE9+xCzf8QBtdN44zQ5qibagcLsdCbY2Ta+mPwotPK";
 
   systems = [ infra-node services-node gpu-worker storage-node agent-tools-node frigate-node ];
 in
@@ -33,9 +35,11 @@ in
   "secrets/kb-backup-deploy-key.age".publicKeys = users ++ [ agent-node ];
   # GitHub CLI hosts.yml (`bot-stefancyliax`, Classic PAT with `repo` scope) for kay on agent-node
   "secrets/kay-gh-hosts.age".publicKeys = users ++ [ agent-node ];
+  # Personal GitHub CLI hosts.yml for stefan on dev-node
+  "secrets/dev-gh-hosts.age".publicKeys = users ++ [ dev-node ];
   
   # Comin deploy key, readable by the user and all systems that might run Comin
-  "secrets/github-pat.age".publicKeys = users ++ systems ++ [ runner-node agent-node nuc ];
+  "secrets/github-pat.age".publicKeys = users ++ systems ++ [ runner-node agent-node nuc dev-node ];
 
   # OIDC Secrets (mounted into Authelia container as files)
   "secrets/authelia-oidc-hmac.age".publicKeys = users ++ [ infra-node ];
