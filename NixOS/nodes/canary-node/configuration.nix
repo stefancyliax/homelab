@@ -238,7 +238,15 @@ in
   systemd.services.canary-health = {
     description = "Read-only HTTP health probe for canary-node workloads";
     wantedBy = [ "multi-user.target" ];
-    after = [ "network-online.target" "docker.service" "samba-smbd.service" "avahi-daemon.service" ];
+    after = [
+      "network-online.target"
+      "docker.service"
+      "docker-canary-probe.service"
+      "garage.service"
+      "canary-garage-init.service"
+      "samba-smbd.service"
+      "avahi-daemon.service"
+    ];
     wants = [ "network-online.target" ];
     path = with pkgs; [
       avahi

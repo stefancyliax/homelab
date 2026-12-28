@@ -81,9 +81,13 @@ const proxmox = defineProvider({
         "Proxmox refused access to VM 104 on vault. Grant VM.Audit, VM.PowerMgmt, VM.Snapshot, and VM.Snapshot.Rollback on /vms/104.",
       );
     }
-    if (response.status >= 500) throw new ProviderError({ reason: "unavailable", status: response.status });
+    const text = await response.text();
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      throw new ProviderError({ reason: "unavailable", status: response.status });
+    }
     if (!response.ok) {
-      throw new Error(`Proxmox status check failed (HTTP ${response.status}).`);
+      const detail = formatProxmoxErrorDetail(response.statusText, text);
+      throw new Error(`Proxmox status check failed (HTTP ${response.status}): ${detail}`);
     }
     return { accountInfo: { username: account.fields.tokenId } };
   },
@@ -143,6 +147,34 @@ async function fetchWithTimeout(
   }
 }
 
+function formatProxmoxErrorDetail(statusText: string, bodyText: string): string {
+  const parts: string[] = [];
+  const trimmedStatus = statusText.trim();
+  if (trimmedStatus) parts.push(trimmedStatus);
+
+  const trimmedBody = bodyText.trim();
+  if (trimmedBody) {
+    let extracted = "";
+    try {
+      const parsed = JSON.parse(trimmedBody) as Record<string, unknown>;
+      const msg = typeof parsed.message === "string" ? parsed.message.trim() : "";
+      const errs =
+        parsed.errors && typeof parsed.errors === "object"
+          ? JSON.stringify(parsed.errors)
+          : "";
+      extracted = [msg, errs].filter(Boolean).join(" — ");
+    } catch {
+      extracted = trimmedBody.slice(0, 400);
+    }
+    if (extracted && !parts.includes(extracted)) {
+      parts.push(extracted.slice(0, 400));
+    } else if (parts.length === 0) {
+      parts.push(trimmedBody.slice(0, 400));
+    }
+  }
+  return parts.join(": ") || "unknown error";
+}
+
 async function pveRequest(
   ctx: AnyCtx,
   method: "GET" | "POST" | "DELETE",
@@ -173,10 +205,13 @@ async function pveRequest(
   if (response.status === 403) {
     throw new Error(`Proxmox denied ${method} ${path} (HTTP 403). Check /vms/${CANARY_VMID} token ACLs.`);
   }
-  if (response.status >= 500) throw new ProviderError({ reason: "unavailable", status: response.status });
   const text = await response.text();
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    throw new ProviderError({ reason: "unavailable", status: response.status });
+  }
   if (!response.ok) {
-    throw new Error(`Proxmox ${method} ${path} failed (HTTP ${response.status}): ${text.slice(0, 400)}`);
+    const detail = formatProxmoxErrorDetail(response.statusText, text);
+    throw new Error(`Proxmox ${method} ${path} failed (HTTP ${response.status}): ${detail}`);
   }
   let parsed: unknown;
   try {
@@ -193,6 +228,7 @@ type VmStatusData = {
   ip: string;
   status: string;
   qmpstatus: string;
+  lock: string;
   uptimeSeconds: number;
   cpu: number;
   memBytes: number;
@@ -212,6 +248,7 @@ async function readVmStatus(ctx: AnyCtx): Promise<VmStatusData> {
     ip: CANARY_IP,
     status: String(raw.status ?? "unknown"),
     qmpstatus: String(raw.qmpstatus ?? ""),
+    lock: String(raw.lock ?? ""),
     uptimeSeconds: Number(raw.uptime ?? 0),
     cpu: Number(raw.cpu ?? 0),
     memBytes: Number(raw.mem ?? 0),
@@ -457,6 +494,7 @@ const VmStatusSchema = object({
   ip: string(),
   status: string(),
   qmpstatus: string(),
+  lock: string(),
   uptimeSeconds: number(),
   cpu: number(),
   memBytes: number(),
@@ -784,20 +822,26 @@ const createSnapshot = mutation(
       return { created: true, snapname, upid, exitStatus: wait.exitStatus };
     }
 
-    // Fallback when token cannot inspect /nodes/vault/tasks: poll snapshot list.
+    // Fallback when token cannot inspect /nodes/vault/tasks: poll snapshot list
+    // and VM lock until the snapshot entry exists with no in-progress snapstate.
     const deadline = Date.now() + timeoutSec * 1000;
     while (Date.now() < deadline) {
-      const list = (await pveRequest(
-        ctx,
-        "GET",
-        `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/snapshot`,
-      )) as Array<Record<string, unknown>>;
-      if (Array.isArray(list) && list.some((s) => String(s.name ?? "") === snapname)) {
+      const [list, vm] = await Promise.all([
+        pveRequest(ctx, "GET", `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/snapshot`) as Promise<
+          Array<Record<string, unknown>>
+        >,
+        readVmStatus(ctx),
+      ]);
+      const entry = Array.isArray(list)
+        ? list.find((s) => String(s.name ?? "") === snapname)
+        : undefined;
+      const snapstate = entry ? String(entry.snapstate ?? "").trim() : "";
+      if (entry && snapstate === "" && vm.lock === "") {
         return { created: true, snapname, upid, exitStatus: "OK" };
       }
       await sleep(2000, ctx.signal);
     }
-    throw new Error(`Snapshot ${snapname} did not appear within ${timeoutSec}s.`);
+    throw new Error(`Snapshot ${snapname} did not finish within ${timeoutSec}s.`);
   },
 );
 
@@ -824,6 +868,25 @@ const rollbackSnapshot = mutation(
   async (ctx: MCtx, input) => {
     const snapname = validateSnapshotName(input.snapname);
     const timeoutSec = clamp(input.timeoutSeconds, 10, 120);
+    // Check whether the target snapshot includes RAM state so the 403 fallback
+    // knows whether the VM is expected to end up stopped.
+    let expectStopped = true;
+    try {
+      const existing = (await pveRequest(
+        ctx,
+        "GET",
+        `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/snapshot`,
+      )) as Array<Record<string, unknown>>;
+      const target = Array.isArray(existing)
+        ? existing.find((s) => String(s.name ?? "") === snapname)
+        : undefined;
+      if (target && Boolean(target.vmstate)) {
+        expectStopped = false;
+      }
+    } catch {
+      // Proceed and let Proxmox validate the snapshot on rollback.
+    }
+
     const upid = String(
       (await pveRequest(
         ctx,
@@ -846,8 +909,37 @@ const rollbackSnapshot = mutation(
       return { rolledBack: true, snapname, upid, exitStatus: wait.exitStatus };
     }
 
-    await sleep(5000, ctx.signal);
-    return { rolledBack: true, snapname, upid, exitStatus: "assumed-ok" };
+    // Fallback when token cannot inspect /nodes/vault/tasks: wait for the VM lock
+    // to clear and (for disk-only snapshots) for the VM to reach stopped state.
+    const deadline = Date.now() + timeoutSec * 1000;
+    await sleep(2000, ctx.signal);
+    let lastStatus = "unknown";
+    let lastLock = "";
+    while (Date.now() < deadline) {
+      const [vm, list] = await Promise.all([
+        readVmStatus(ctx),
+        pveRequest(ctx, "GET", `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/snapshot`) as Promise<
+          Array<Record<string, unknown>>
+        >,
+      ]);
+      lastStatus = vm.status;
+      lastLock = vm.lock;
+      const pendingSnapState =
+        Array.isArray(list) && list.some((s) => String(s.snapstate ?? "").trim() !== "");
+      const powerOk = !expectStopped || vm.status === "stopped";
+      if (powerOk && vm.lock === "" && !pendingSnapState) {
+        return {
+          rolledBack: true,
+          snapname,
+          upid,
+          exitStatus: expectStopped ? "verified-stopped-unlocked" : "verified-unlocked",
+        };
+      }
+      await sleep(2000, ctx.signal);
+    }
+    throw new Error(
+      `Snapshot rollback did not finish within ${timeoutSec}s for ${snapname} (status=${lastStatus}, lock=${lastLock || "none"}).`,
+    );
   },
 );
 
@@ -896,12 +988,13 @@ const deleteSnapshot = mutation(
 
     const deadline = Date.now() + timeoutSec * 1000;
     while (Date.now() < deadline) {
-      const list = (await pveRequest(
-        ctx,
-        "GET",
-        `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/snapshot`,
-      )) as Array<Record<string, unknown>>;
-      if (Array.isArray(list) && !list.some((s) => String(s.name ?? "") === snapname)) {
+      const [list, vm] = await Promise.all([
+        pveRequest(ctx, "GET", `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/snapshot`) as Promise<
+          Array<Record<string, unknown>>
+        >,
+        readVmStatus(ctx),
+      ]);
+      if (Array.isArray(list) && !list.some((s) => String(s.name ?? "") === snapname) && vm.lock === "") {
         return { deleted: true, snapname, upid, exitStatus: "OK" };
       }
       await sleep(2000, ctx.signal);
@@ -1035,10 +1128,89 @@ const cadvisorCheck = query(
   async (ctx: QCtx, input) => readCadvisor(ctx, input.expectedContainer),
 );
 
+async function evaluateCanaryHealthOnce(
+  ctx: QCtx,
+  expectedCommit: string | undefined,
+  expectedContainer: string,
+) {
+  const [comin, cadvisor, health] = await Promise.all([
+    readCominMetrics(ctx),
+    readCadvisor(ctx, expectedContainer),
+    readCanaryHealthEndpoint(ctx),
+  ]);
+
+  const failures: string[] = [];
+  let fatalCominFailure = false;
+
+  if (!comin.reachable) {
+    failures.push(`Comin unreachable: ${comin.error}`);
+  } else {
+    if (comin.lastEvalFailed === 1) {
+      failures.push("Comin eval failed");
+      fatalCominFailure = true;
+    }
+    if (comin.lastBuildFailed === 1) {
+      failures.push("Comin build failed");
+      fatalCominFailure = true;
+    }
+    if (comin.lastDeploymentFailed === 1) {
+      failures.push("Comin deployment failed");
+      fatalCominFailure = true;
+    }
+    if (expectedCommit) {
+      const exp = expectedCommit.trim().toLowerCase();
+      const cur = comin.commitId.toLowerCase();
+      if (!cur || (!cur.startsWith(exp) && !exp.startsWith(cur))) {
+        failures.push(`Comin commit mismatch: expected ${exp}, got ${cur || "none"}`);
+      }
+    }
+  }
+
+  if (!health.reachable) {
+    failures.push(`Canary health endpoint unreachable: ${health.error}`);
+  } else if (!health.ok) {
+    failures.push(`Canary health failed checks: ${health.failedChecks.join(", ") || health.error}`);
+  }
+
+  const checksObj = (health.checks && typeof health.checks === "object"
+    ? health.checks
+    : {}) as Record<string, Record<string, unknown>>;
+  const ociSkipped = Boolean(checksObj.ociProbe?.skipped);
+
+  if (!cadvisor.reachable) {
+    failures.push(`cAdvisor unreachable: ${cadvisor.error}`);
+  } else {
+    if (cadvisor.hexNamedContainers.length > 0) {
+      failures.push(
+        `cAdvisor reported hex container IDs instead of names: ${cadvisor.hexNamedContainers.join(", ")}`,
+      );
+    }
+    if (!ociSkipped && !cadvisor.expectedPresent) {
+      failures.push(
+        `cAdvisor missing expected container "${expectedContainer}" (seen: ${cadvisor.containers.join(", ") || "none"})`,
+      );
+    }
+  }
+
+  return {
+    ok: failures.length === 0,
+    fatalCominFailure,
+    failures,
+    bootId: health.bootId,
+    kernel: health.kernel,
+    uptimeSeconds: health.uptimeSeconds,
+    needToReboot: health.needToReboot,
+    rebootDiffs: health.rebootDiffs,
+    comin,
+    cadvisor,
+    health,
+  };
+}
+
 const verifyCanaryHealth = query(
   {
     description:
-      "Run full canary-node verification across :18081/health (systemd, Agenix, OCI probe, Garage, Samba, Avahi, and /run/booted-system vs /run/current-system needToReboot), Comin :4243/metrics, and cAdvisor :9280/metrics.",
+      "Run full canary-node verification across :18081/health (systemd, Agenix, OCI probe, Garage, Samba, Avahi, and /run/booted-system vs /run/current-system needToReboot), Comin :4243/metrics, and cAdvisor :9280/metrics. Retries transient post-switch or post-reboot startup checks within settleTimeoutSeconds.",
     input: object({
       expectedCommit: string({
         description: "Optional Git SHA prefix to verify Comin is running.",
@@ -1046,9 +1218,18 @@ const verifyCanaryHealth = query(
       expectedContainer: string({
         description: 'Expected Docker container name in cAdvisor. Default "canary-probe".',
       }).default("canary-probe"),
+      settleTimeoutSeconds: number({
+        description:
+          "Bounded settle window in seconds (0-120) to retry transient startup checks such as Comin self-restarts or cAdvisor's 15s housekeeping interval. Default 45.",
+      }).default(45),
+      pollIntervalSeconds: number({
+        description: "Seconds between settle retries (2-15). Default 5.",
+      }).default(5),
     }),
     output: object({
       ok: boolean(),
+      attempts: number(),
+      elapsedSeconds: number(),
       failures: array(string()),
       bootId: string(),
       kernel: string(),
@@ -1061,67 +1242,34 @@ const verifyCanaryHealth = query(
     }),
   },
   async (ctx: QCtx, input) => {
-    const [comin, cadvisor, health] = await Promise.all([
-      readCominMetrics(ctx),
-      readCadvisor(ctx, input.expectedContainer),
-      readCanaryHealthEndpoint(ctx),
-    ]);
+    const settleSec = clamp(input.settleTimeoutSeconds, 0, 120);
+    const intervalMs = clamp(input.pollIntervalSeconds, 2, 15) * 1000;
+    const startMs = Date.now();
+    const deadline = startMs + settleSec * 1000;
+    let attempts = 0;
 
-    const failures: string[] = [];
-
-    if (!comin.reachable) {
-      failures.push(`Comin unreachable: ${comin.error}`);
-    } else {
-      if (comin.lastEvalFailed === 1) failures.push("Comin eval failed");
-      if (comin.lastBuildFailed === 1) failures.push("Comin build failed");
-      if (comin.lastDeploymentFailed === 1) failures.push("Comin deployment failed");
-      if (input.expectedCommit) {
-        const exp = input.expectedCommit.trim().toLowerCase();
-        const cur = comin.commitId.toLowerCase();
-        if (!cur || (!cur.startsWith(exp) && !exp.startsWith(cur))) {
-          failures.push(`Comin commit mismatch: expected ${exp}, got ${cur || "none"}`);
-        }
+    while (true) {
+      attempts += 1;
+      const result = await evaluateCanaryHealthOnce(ctx, input.expectedCommit, input.expectedContainer);
+      if (result.ok || result.fatalCominFailure || Date.now() >= deadline) {
+        const { fatalCominFailure: _fatal, ...payload } = result;
+        return {
+          ...payload,
+          attempts,
+          elapsedSeconds: Math.round((Date.now() - startMs) / 1000),
+        };
       }
-    }
-
-    if (!health.reachable) {
-      failures.push(`Canary health endpoint unreachable: ${health.error}`);
-    } else if (!health.ok) {
-      failures.push(`Canary health failed checks: ${health.failedChecks.join(", ") || health.error}`);
-    }
-
-    const checksObj = (health.checks && typeof health.checks === "object"
-      ? health.checks
-      : {}) as Record<string, Record<string, unknown>>;
-    const ociSkipped = Boolean(checksObj.ociProbe?.skipped);
-
-    if (!cadvisor.reachable) {
-      failures.push(`cAdvisor unreachable: ${cadvisor.error}`);
-    } else {
-      if (cadvisor.hexNamedContainers.length > 0) {
-        failures.push(
-          `cAdvisor reported hex container IDs instead of names: ${cadvisor.hexNamedContainers.join(", ")}`,
-        );
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        const { fatalCominFailure: _fatal, ...payload } = result;
+        return {
+          ...payload,
+          attempts,
+          elapsedSeconds: Math.round((Date.now() - startMs) / 1000),
+        };
       }
-      if (!ociSkipped && !cadvisor.expectedPresent) {
-        failures.push(
-          `cAdvisor missing expected container "${input.expectedContainer}" (seen: ${cadvisor.containers.join(", ") || "none"})`,
-        );
-      }
+      await sleep(Math.min(intervalMs, remainingMs), ctx.signal);
     }
-
-    return {
-      ok: failures.length === 0,
-      failures,
-      bootId: health.bootId,
-      kernel: health.kernel,
-      uptimeSeconds: health.uptimeSeconds,
-      needToReboot: health.needToReboot,
-      rebootDiffs: health.rebootDiffs,
-      comin,
-      cadvisor,
-      health,
-    };
   },
 );
 

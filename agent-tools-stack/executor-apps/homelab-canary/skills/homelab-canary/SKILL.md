@@ -30,7 +30,7 @@ Use this skill to test a NixOS commit on the on-demand `canary-node` VM (`10.1.2
    - If `state` is `"pending"`, repeat `waitCominCommit` up to `10` times (about `10` minutes total).
    - If `state` is `"failed"`, record `failureStage` and jump to **Failure Diagnosis** before cleanup.
 5. **Verify synthetic workloads before reboot.**
-   - Call `verifyCanaryHealth({ expectedCommit: "<target-sha>" })`.
+   - Call `verifyCanaryHealth({ expectedCommit: "<target-sha>" })`. It automatically retries transient startup checks for up to `45` seconds (`Comin` self-restarts and `cAdvisor`'s `15`-second housekeeping cycle).
    - Confirm `systemd`, core units, `Agenix`, `canary-probe`, `cAdvisor`, `Garage`, `Samba`, and `Avahi` all pass.
 6. **Run the kernel reboot test when needed.**
    - Read `needToReboot` from `verifyCanaryHealth` (it compares `/run/booted-system` and `/run/current-system`; do not use `comin.needToReboot`).
