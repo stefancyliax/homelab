@@ -31,6 +31,7 @@
     # Reusable baseline for all cluster nodes
     baseModules = [
       { system.configurationRevision = self.rev or self.dirtyRev or null; }
+      { nixpkgs.overlays = [ comin.overlays.default ]; }
       agenix.nixosModules.default
       comin.nixosModules.comin
       ./modules/comin.nix
