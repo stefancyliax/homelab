@@ -35,10 +35,10 @@ Use this skill to test a NixOS commit on the on-demand `canary-node` VM (`10.1.2
 6. **Run the kernel reboot test when needed.**
    - Read `needToReboot` from `verifyCanaryHealth` (it compares `/run/booted-system` and `/run/current-system`; do not use `comin.needToReboot`).
    - If `needToReboot` is `true`, call `rebootVm({ timeoutSeconds: 100 })`.
-   - Confirm `rebooted` is `true` and `newBootId` differs from `oldBootId`.
-   - Call `verifyCanaryHealth({ expectedCommit: "<target-sha>" })` again after reboot.
+   - If `rebootVm` returns `pending: true`, call `verifyCanaryHealth({ expectedCommit: "<target-sha>", settleTimeoutSeconds: 60 })` to wait for boot completion and confirm `bootId` differs from `oldBootId` and `needToReboot` is `false`.
+   - Otherwise confirm `rebooted` is `true` and `newBootId` differs from `oldBootId`, then call `verifyCanaryHealth({ expectedCommit: "<target-sha>" })` again after reboot.
 7. **Inspect `Loki` logs for anomalies.**
-   - Query `homelab-logs` (`queryLogs` with `host: "canary-node"`, `since: "30m"`, `severity: "error"`) to catch hidden service errors.
+   - Query `homelab-logs` (`queryLogs` with `host: "canary-node"`, `since: "30m"`, `severity: "error_or_warning"`) to catch hidden service errors or warnings (use `severity: "all"` on failing units when diagnosing a failure).
 8. **Always run cleanup (on both pass and failure).**
    - Call `rollbackSnapshot({ snapname: "pre-canary" })`.
    - Call `deleteSnapshot({ snapname: "pre-canary" })`.

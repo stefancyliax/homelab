@@ -122,6 +122,7 @@ class TestCanaryPipelineCleanup(unittest.TestCase):
             del_branch.assert_called_once_with(cfg, cfg.canary_branch)
             self.assertIn("[CANARY FAILED]", analysis["pr_title"])
             self.assertTrue(analysis["risk"].startswith("10/10"))
+            self.assertIn("Canary-Vorbereitung", analysis["summary_de"])
 
     def test_skipped_prepare_does_not_trigger_emergency_cleanup(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -457,6 +458,198 @@ class TestValidateAndCommitAutofix(unittest.TestCase):
             self.assertIn("nixpkgs", detail)
             # Confirm worktree was reset to HEAD.
             self.assertEqual((cfg.worktree_dir / "NixOS" / "flake.lock").read_text(encoding="utf-8"), base_lock)
+
+    def test_autofix_paths_block_canary_health_updater_and_docs_only(self) -> None:
+        for forbidden in (
+            ["NixOS/nodes/canary-node/canary_health.py"],
+            ["NixOS/nodes/canary-node/test_canary_health.py"],
+            ["NixOS/modules/nixos-flake-updater.nix"],
+            ["NixOS/modules/nixos-flake-updater/updater.py"],
+            [".github/workflows/nixos-check.yml"],
+        ):
+            err = updater._check_autofix_paths(forbidden)
+            self.assertIsNotNone(err, f"Expected rejection for {forbidden}")
+            self.assertIn("forbidden", err or "")
+
+        docs_only_err = updater._check_autofix_paths(["docs/deployment.md", "README.md"])
+        self.assertIsNotNone(docs_only_err)
+        self.assertIn("NixOS/", docs_only_err or "")
+
+        self.assertIsNone(updater._check_autofix_paths(["NixOS/modules/garage.nix", "docs/deployment.md"]))
+
+    def test_attempt_2_can_remove_pin_added_in_attempt_1_using_baseline_lock(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = _make_config(root)
+            base_lock = _sample_lock()
+            _init_git_worktree(cfg.worktree_dir, base_lock)
+
+            pin_lock = _sample_lock(
+                extra_inputs={
+                    "nixpkgs-pin": {
+                        "locked": {
+                            "type": "github",
+                            "owner": "NixOS",
+                            "repo": "nixpkgs",
+                            "rev": "oldpin9999999999",
+                            "lastModified": 1690000000,
+                        },
+                        "original": {"type": "github", "owner": "NixOS", "repo": "nixpkgs"},
+                    }
+                }
+            )
+            # Attempt 1 adds nixpkgs-pin and commits it to HEAD.
+            (cfg.worktree_dir / "NixOS" / "flake.nix").write_text("{ # pin1\n}\n", encoding="utf-8")
+            real_run_cmd = updater.run_cmd
+
+            def fake_run_cmd(args: list[str], **kwargs: Any) -> Any:
+                if args[:2] == ["git", "push"]:
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                return real_run_cmd(args, **kwargs)
+
+            with (
+                patch.object(
+                    updater,
+                    "run_check_nodes",
+                    side_effect=lambda wt, **_kw: (
+                        (wt / "NixOS" / "flake.lock").write_text(pin_lock, encoding="utf-8"),
+                        (True, "ok", []),
+                    )[1],
+                ),
+                patch.object(updater, "run_cmd", side_effect=fake_run_cmd),
+            ):
+                ok1, detail1, _ = updater.validate_and_commit_autofix(
+                    cfg, cfg.worktree_dir, 1, {}, baseline_lock_text=base_lock
+                )
+            self.assertTrue(ok1, detail1)
+
+            # Attempt 2 removes nixpkgs-pin (restoring base_lock) and edits a module instead.
+            (cfg.worktree_dir / "NixOS" / "flake.nix").write_text("{ # no pin\n}\n", encoding="utf-8")
+            with (
+                patch.object(
+                    updater,
+                    "run_check_nodes",
+                    side_effect=lambda wt, **_kw: (
+                        (wt / "NixOS" / "flake.lock").write_text(base_lock, encoding="utf-8"),
+                        (True, "ok", []),
+                    )[1],
+                ),
+                patch.object(updater, "run_cmd", side_effect=fake_run_cmd),
+            ):
+                ok2, detail2, _ = updater.validate_and_commit_autofix(
+                    cfg, cfg.worktree_dir, 2, {}, baseline_lock_text=base_lock
+                )
+            self.assertTrue(ok2, detail2)
+
+
+class TestCanaryAutofixFlowAndPrompts(unittest.TestCase):
+    def test_dirty_verify_cleans_up_before_autofix_and_retries_after_validation_rejection(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cfg = _make_config(Path(tmp))
+            analysis = _make_analysis()
+            events: list[str] = []
+            autofix_prev_errors: list[str] = []
+
+            def fake_cleanup(_cfg: Any, _wt: Path) -> bool:
+                events.append("cleanup")
+                return True
+
+            def fake_autofix(_cfg: Any, _wt: Path, attempt: int, *_a: Any, previous_error: str = "") -> dict[str, str]:
+                events.append(f"autofix:{attempt}")
+                autofix_prev_errors.append(previous_error)
+                return {"applied": "yes", "summary": f"Attempt {attempt} fix."}
+
+            validate_results = [
+                (False, "Auto-fix failed check-nodes.sh (syntax error); reverted.", ["NixOS/flake.nix"]),
+                (True, "Committed and pushed fix (NixOS/modules/garage.nix).", ["NixOS/modules/garage.nix"]),
+            ]
+
+            verify_results = [
+                {
+                    "status": "FAILED",
+                    "reboot_tested": "no",
+                    "cleaned_up": "no",
+                    "report": "- garage failed",
+                    "diagnosis": "garage option renamed",
+                },
+                {
+                    "status": "PASSED",
+                    "reboot_tested": "yes",
+                    "cleaned_up": "yes",
+                    "report": "- all passed",
+                    "diagnosis": "None.",
+                },
+            ]
+
+            def fake_run_cmd(args: list[str], **_kw: Any) -> Any:
+                if args[:2] == ["git", "rev-parse"]:
+                    return subprocess.CompletedProcess(args, 0, "ccccccc3333333\n", "")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with (
+                patch.object(
+                    updater,
+                    "wait_for_ci_check",
+                    return_value={"ok": True, "status": "passed", "detail": "CI passed"},
+                ),
+                patch.object(updater, "delete_remote_branch"),
+                patch.object(updater, "run_cmd", side_effect=fake_run_cmd),
+                patch.object(
+                    updater,
+                    "run_agy_canary_prepare",
+                    return_value={"status": "READY", "detail": "Baseline ready."},
+                ),
+                patch.object(updater, "run_agy_canary_verify", side_effect=verify_results),
+                patch.object(updater, "run_agy_canary_cleanup", side_effect=fake_cleanup),
+                patch.object(updater, "run_agy_canary_autofix", side_effect=fake_autofix),
+                patch.object(updater, "validate_and_commit_autofix", side_effect=validate_results),
+            ):
+                _, canary_status, notes, needs_update = updater.run_canary_pipeline(
+                    MagicMock(),
+                    cfg,
+                    analysis,
+                    main_sha="aaaaaaa1111111",
+                    pr_head_sha="bbbbbbb2222222",
+                    evidence_md="",
+                    nix_env={},
+                )
+
+            self.assertEqual(canary_status, "PASSED")
+            self.assertTrue(needs_update)
+            # Cleanup ran BEFORE autofix attempt 1 because verify reported cleaned_up="no".
+            self.assertEqual(events, ["cleanup", "autofix:1", "autofix:2"])
+            self.assertEqual(autofix_prev_errors[0], "")
+            self.assertIn("syntax error", autofix_prev_errors[1])
+            # Risk header was bumped/annotated because an automated fix was applied.
+            self.assertTrue(analysis["risk"].startswith("5/10"))
+            self.assertIn("automated fix", analysis["pr_body"])
+            self.assertTrue(any("Fix 1 rejected" in n for n in notes))
+
+    def test_prompts_have_clean_skip_status_and_broader_loki_severity(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cfg = _make_config(Path(tmp))
+            captured: list[str] = []
+
+            def fake_invoke(_cfg: Any, _wt: Path, prompt: str, **_kw: Any) -> str:
+                captured.append(prompt)
+                return (
+                    "<<<CANARY_PREPARE_STATUS>>>SKIPPED<<<END_CANARY_PREPARE_STATUS>>>"
+                    "<<<CANARY_PREPARE_DETAIL>>>Not linked.<<<END_CANARY_PREPARE_DETAIL>>>"
+                    "<<<CANARY_STATUS>>>PASSED<<<END_CANARY_STATUS>>>"
+                    "<<<CANARY_REBOOT_TESTED>>>no<<<END_CANARY_REBOOT_TESTED>>>"
+                    "<<<CANARY_CLEANED_UP>>>yes<<<END_CANARY_CLEANED_UP>>>"
+                    "<<<CANARY_REPORT>>>ok<<<END_CANARY_REPORT>>>"
+                    "<<<CANARY_DIAGNOSIS>>>None.<<<END_CANARY_DIAGNOSIS>>>"
+                )
+
+            with patch.object(updater, "invoke_agy_prompt", side_effect=fake_invoke):
+                updater.run_agy_canary_prepare(cfg, cfg.worktree_dir, "aaaaaaa1111111")
+                updater.run_agy_canary_verify(cfg, cfg.worktree_dir, "bbbbbbb2222222", 0)
+
+            self.assertNotIn("READY -> SKIPPED", captured[0])
+            self.assertIn("`SKIPPED`", captured[0])
+            self.assertIn('severity: "error_or_warning"', captured[1])
+            self.assertIn("pending: true", captured[1])
 
 
 if __name__ == "__main__":

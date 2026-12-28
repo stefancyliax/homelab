@@ -695,7 +695,12 @@ const rebootVm = mutation(
   async (ctx: MCtx, input) => {
     const timeoutSec = clamp(input.timeoutSeconds, 20, 120);
     const beforeHealth = await readCanaryHealthEndpoint(ctx);
-    const oldBootId = beforeHealth.bootId;
+    const oldBootId = beforeHealth.bootId.trim();
+    if (!beforeHealth.reachable || !oldBootId) {
+      throw new Error(
+        `Cannot verify reboot because canary-health (:18081/health) did not return a bootId before rebooting (${beforeHealth.error || `HTTP ${beforeHealth.httpStatus}`}).`,
+      );
+    }
 
     const upid = String(
       (await pveRequest(ctx, "POST", `/nodes/${PROXMOX_NODE}/qemu/${CANARY_VMID}/status/reboot`, {
@@ -707,15 +712,42 @@ const rebootVm = mutation(
     // Allow a brief pause for guest shutdown to start before polling.
     await sleep(5000, ctx.signal);
 
-    let comin = await readCominMetrics(ctx);
-    let afterHealth = await readCanaryHealthEndpoint(ctx);
+    let comin: CominParsed = {
+      reachable: false,
+      commitId: "",
+      deploymentStatus: "",
+      needToReboot: false,
+      isSuspended: false,
+      lastFetchFailed: 0,
+      lastEvalFailed: 0,
+      lastBuildFailed: 0,
+      lastDeploymentFailed: 0,
+      fetchSucceeded: 0,
+      fetchFailed: 0,
+      error: "not polled",
+    };
+    let afterHealth: CanaryHealthPayload = {
+      reachable: false,
+      httpStatus: 0,
+      ok: false,
+      bootId: "",
+      kernel: "",
+      uptimeSeconds: 0,
+      needToReboot: false,
+      rebootDiffs: [],
+      failedChecks: ["not_polled"],
+      checks: {},
+      error: "not polled",
+    };
     while (Date.now() < deadline) {
-      afterHealth = await readCanaryHealthEndpoint(ctx);
-      comin = await readCominMetrics(ctx);
+      [afterHealth, comin] = await Promise.all([
+        readCanaryHealthEndpoint(ctx),
+        readCominMetrics(ctx),
+      ]);
       const bootChanged =
         afterHealth.reachable &&
         afterHealth.bootId !== "" &&
-        (oldBootId === "" || afterHealth.bootId !== oldBootId);
+        afterHealth.bootId !== oldBootId;
       if (bootChanged && comin.reachable) {
         return {
           rebooted: true,
