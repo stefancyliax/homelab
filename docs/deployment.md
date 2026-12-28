@@ -256,7 +256,7 @@ nix flake update nixpkgs-claude
    curl -fsSL https://antigravity.google/cli/install.sh | bash
    agy remote-control start --name dev-node
    ```
-9. Verify `code-server` at `https://code.home.stefancyliax.de` behind `Authelia` (`group:admins`).
+9. Verify `code-server` at `https://code.home.stefancyliax.de` behind `Authelia` (`two_factor`, `group:admins`).
 
 ## Deployment Commands
 
@@ -402,7 +402,7 @@ Mark the service as enrolled in the table below.
 | Jellyfin | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Via the SSO plugin (`9p4/jellyfin-plugin-sso`), provider name `authelia`, `client_secret_post`, PKCE. Tick "Disable Pushed Authorization" in the plugin: it sends Basic auth to Authelia's PAR endpoint but posts the secret to the token endpoint, and an Authelia client allows only one method. Needs Scheme Override `https` behind Caddy. Native apps sign in via Quick Connect |
 | Frigate | ❌ None | 🔲 Planned | Reverse proxy | Needs auth proxy in front |
 | **Dedicated VMs / Nodes** | | | | |
-| Code Server (`code.home.stefancyliax.de`) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via `Authelia` `forward_auth` (`group:admins` only); `dev-node` firewall restricts port `4444` to `10.1.23.184` |
+| Code Server (`code.home.stefancyliax.de`) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via `Authelia` `forward_auth` (`two_factor`, `group:admins` only); `dev-node` firewall restricts port `4444` to `10.1.23.184` |
 | Home Assistant | ✅ Native | 🔲 Planned | OAuth2/OIDC | Via auth provider integration |
 | Proxmox VE | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OpenID Connect realm, username-claim set to `preferred_username` |
 

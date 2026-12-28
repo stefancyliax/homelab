@@ -69,8 +69,8 @@ in
 
   # ── Browser VS Code (code-server) ───────────────────────────────────────────────────
   # Exposed only through Caddy on infra-node (10.1.23.184) behind Authelia forward_auth
-  # (group:admins), so code-server disables built-in auth and the firewall allows port 4444
-  # solely from infra-node.
+  # (two_factor, group:admins), so code-server disables built-in auth and the firewall
+  # allows port 4444 solely from infra-node.
   services.code-server = {
     enable = true;
     user = "stefan";
@@ -82,16 +82,19 @@ in
     extensionsDir = "${codeServerExtensionsDir}/share/vscode/extensions";
     disableTelemetry = true;
     disableUpdateCheck = true;
-    extraPackages = with pkgs; [
-      git
-      gh
-      openssh
-    ];
     extraArguments = [ "/home/stefan/workspace" ];
   };
 
+  # Expose ~/.local/bin (agy), setuid wrappers (sudo), and the system toolchain
+  # (/run/current-system/sw/bin) to code-server extensions and terminals.
+  systemd.services.code-server.path = [
+    "/home/stefan/.local"
+    "/run/wrappers"
+    "/run/current-system/sw"
+  ];
+
   networking.firewall.extraCommands = ''
-    iptables -A nixos-fw -p tcp --dport 4444 -s 10.1.23.184 -j nixos-fw-accept
+    iptables -w -A nixos-fw -p tcp --dport 4444 -s 10.1.23.184 -j nixos-fw-accept
   '';
 
   # Personal GitHub CLI credentials for stefan (encrypted with Agenix).

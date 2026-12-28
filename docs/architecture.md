@@ -337,7 +337,7 @@ Both run as one shared user, `kay`, so they work on the same repo checkouts and 
 | GitHub auth | `Agenix` deploys `stefan`'s personal GitHub PAT (`secrets/dev-gh-hosts.age`) to `/home/stefan/.config/gh/hosts.yml`. A `builtins.pathExists` guard keeps evaluation green before encryption. |
 | Antigravity (`agy`) | Install `agy` upstream as `stefan` into `/home/stefan/.local/bin/agy` (`environment.localBinInPath = true`). Register `agy remote-control start --name dev-node` as a systemd user service and connect `Executor` (`https://executor.home.stefancyliax.de/org/<org>/mcp`). |
 | Browser VS Code (`code-server`) | Declarative NixOS `services.code-server` on port `4444` opens `/home/stefan/workspace` with `auth = "none"`. NixOS bundles `eamodio.gitlens`, `mhutchie.git-graph`, and `jackiotyu.git-worktree-manager` (fetched from Open VSX). |
-| Ingress, SSO & firewall | `Caddy` on `infra-node` proxies `code.home.stefancyliax.de` to `10.1.23.111:4444` behind `Authelia` `forward_auth`. `Authelia` restricts `code.home.stefancyliax.de` to `group:admins`. The `dev-node` firewall accepts port `4444` only from `10.1.23.184`. |
+| Ingress, SSO & firewall | `Caddy` on `infra-node` proxies `code.home.stefancyliax.de` to `10.1.23.111:4444` behind `Authelia` `forward_auth`. `Authelia` enforces `two_factor` for `group:admins` on `code.home.stefancyliax.de`. The `dev-node` firewall accepts port `4444` only from `10.1.23.184`. |
 | Monitoring & logs | `VictoriaMetrics` scrapes `comin`, `node_exporter`, `docker_daemon`, and `cadvisor` on `10.1.23.111`. `Grafana Alloy` ships logs from `journald` and Docker to `Loki`. |
 
 #### Proxmox Datacenter Manager (VM)

@@ -162,7 +162,7 @@
 		reverse_proxy 10.1.23.12:3010
 	}
 
-	# code-server on dev-node (Protected by Authelia, group:admins)
+	# code-server on dev-node (Protected by Authelia, two_factor, group:admins)
 	@code host code.home.stefancyliax.de
 	handle @code {
 		forward_auth authelia:9091 {
