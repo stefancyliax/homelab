@@ -94,6 +94,10 @@
         href: https://browser.home.stefancyliax.de
         icon: google-chrome
         description: Shared Headed Chromium for AI Agents
+    - Code Server:
+        href: https://code.home.stefancyliax.de
+        icon: code-server
+        description: Browser VS Code on dev-node
     - Matrix:
         href: https://matrix.home.stefancyliax.de/_matrix/client/versions
         icon: matrix
