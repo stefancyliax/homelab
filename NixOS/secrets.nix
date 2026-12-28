@@ -20,10 +20,7 @@ let
   # Kept out of `systems` like the runner: runs no Hawser, only needs the Comin PAT and its gh hosts.yml.
   dev-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINLE9+xCzf8QBtdN44zQ5qibagcLsdCbY2Ta+mPwotPK";
   # Kept out of `systems`: on-demand canary VM on vault (VMID 104, 10.1.23.208).
-  # During bootstrap, replace with `cat /etc/ssh/ssh_host_ed25519_key.pub`, add `canary-node`
-  # to `secrets/github-pat.age`, uncomment the two dummy canary secrets below, and run
-  # `agenix -r` and `agenix -e`.
-  # canary-node = "ssh-ed25519 <PASTE_CANARY_NODE_HOST_KEY>";
+  canary-node = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfyCidBw5r3SeUgsGW5qphpuZeZv7UIMD+uml9G8JqN root@nixos";
 
   systems = [ infra-node services-node gpu-worker storage-node agent-tools-node frigate-node ];
 in
@@ -32,9 +29,9 @@ in
   "secrets/hawser-token.age".publicKeys = users ++ systems;
   "secrets/rclone-conf.age".publicKeys = users ++ [ services-node ];
   "secrets/garage-rpc-secret.age".publicKeys = users ++ [ agent-tools-node ];
-  # Dummy secrets for canary-node synthetic workloads (uncomment after adding `canary-node` host key above)
-  # "secrets/canary-secret.age".publicKeys = users ++ [ canary-node ];
-  # "secrets/canary-garage-rpc-secret.age".publicKeys = users ++ [ canary-node ];
+  # Dummy secrets for canary-node synthetic workloads
+  "secrets/canary-secret.age".publicKeys = users ++ [ canary-node ];
+  "secrets/canary-garage-rpc-secret.age".publicKeys = users ++ [ canary-node ];
   # Garage S3 write key of agent-node, as an AWS credentials file with a [garage] profile
   "secrets/garage-agent-node-key.age".publicKeys = users ++ [ agent-node nuc ];
   # Matrix access token (`MATRIX_ACCESS_TOKEN=...`) for the @agy capture bot on agent-node
@@ -47,7 +44,7 @@ in
   "secrets/dev-gh-hosts.age".publicKeys = users ++ [ dev-node ];
   
   # Comin deploy key, readable by the user and all systems that might run Comin
-  "secrets/github-pat.age".publicKeys = users ++ systems ++ [ runner-node agent-node nuc dev-node ];
+  "secrets/github-pat.age".publicKeys = users ++ systems ++ [ runner-node agent-node nuc dev-node canary-node ];
 
   # OIDC Secrets (mounted into Authelia container as files)
   "secrets/authelia-oidc-hmac.age".publicKeys = users ++ [ infra-node ];
