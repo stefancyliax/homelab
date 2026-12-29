@@ -75,7 +75,7 @@ def _make_config(tmp_path: Path) -> worker.Config:
         state_dir=state_dir,
         worktrees_dir=state_dir / "worktrees",
         poll_interval=60.0,
-        agy_bin="/home/kay/.local/bin/agy",
+        agy_bin="/run/current-system/sw/bin/agy",
         agy_model="gemini-4-neon-high",
         agy_timeout="20m",
         subprocess_timeout=1320.0,

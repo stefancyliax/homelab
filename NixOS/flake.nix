@@ -6,25 +6,25 @@
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     # Only provides the github-runner package; bumped independently of the other inputs
     nixpkgs-runner.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Only provides obsidian-headless on agent-node;
-    # bumped independently, so updating it doesn't rebuild the CUDA packages the gpu-worker
-    # takes from nixpkgs-unstable
-    nixpkgs-claude.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Provides fast-moving agent CLIs (antigravity-cli, obsidian-headless) on agent-node,
+    # dev-node, and nuc; bumped independently so updating it does not rebuild the CUDA
+    # packages that gpu-worker takes from nixpkgs-unstable.
+    nixpkgs-agents.url = "github:NixOS/nixpkgs/nixos-unstable";
     agenix.url = "github:ryantm/agenix";
     agenix.inputs.nixpkgs.follows = "nixpkgs";
     comin.url = "github:nlewo/comin";
     comin.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, nixpkgs-runner, nixpkgs-claude, agenix, comin }:
+  outputs = { self, nixpkgs, nixpkgs-unstable, nixpkgs-runner, nixpkgs-agents, agenix, comin }:
   let
     # Import unstable nixpkgs for packages that need bleeding-edge versions
     pkgs-unstable = import nixpkgs-unstable {
       system = "x86_64-linux";
       config.allowUnfree = true;
     };
-    # obsidian-headless is unfree
-    pkgs-claude = import nixpkgs-claude {
+    # antigravity-cli and obsidian-headless are unfree
+    pkgs-agents = import nixpkgs-agents {
       system = "x86_64-linux";
       config.allowUnfree = true;
     };
@@ -87,11 +87,12 @@
       "agent-node" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
         specialArgs = {
-          inherit pkgs-claude;
+          inherit pkgs-agents;
         };
         modules = baseModules ++ [
           ./nodes/agent-node/configuration.nix
           ./modules/hermes.nix
+          ./modules/agy-remote-control.nix
           ./modules/agy-matrix-bridge.nix
           ./modules/agy-github-worker.nix
           ./modules/homelab-log-review.nix
@@ -101,9 +102,13 @@
 
       "dev-node" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
+        specialArgs = {
+          inherit pkgs-agents;
+        };
         modules = baseModules ++ [
           ./nodes/dev-node/configuration.nix
           ./modules/hermes.nix
+          ./modules/agy-remote-control.nix
         ];
       };
 
@@ -127,8 +132,12 @@
       # Physical Intel NUC, development machine
       "nuc" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
+        specialArgs = {
+          inherit pkgs-agents;
+        };
         modules = baseModules ++ [
           ./nodes/nuc/configuration.nix
+          ./modules/agy-remote-control.nix
         ];
       };
 
