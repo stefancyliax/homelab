@@ -43,10 +43,17 @@ A dedicated physical node for AI inference. Not always online — powers on when
 | CPU | Intel Core i3-8109U |
 | iGPU | Iris Plus 655 |
 | RAM | 16 GB |
-| OS | NixOS (managed via Comin) |
-| Network | Ethernet only (`10.1.23.5`). Wi-Fi was dropped: it lost the connection under USB 3 interference (webcam, USB-C monitor) and broke routing while Ethernet was up in the same subnet |
+| OS | NixOS (managed via `Comin`) |
+| Network | Ethernet only (`10.1.23.5`). Wi-Fi is disabled because USB 3 interference dropped the link and broke routing next to Ethernet. |
 
-Bare-metal NixOS node for development, with Claude Code (from its own `nixpkgs-claude` input, see [deployment.md](deployment.md#claude-code-version)) and git installed (🔲 planned: Antigravity Remote Control). A webcam and an ESP32 hang off it by USB; `stefan` is in the `video` and `dialout` groups to use them without sudo, and their tools come from `nix-shell` when needed. ✅ Running, managed via Comin. See [deployment.md](deployment.md#provisioning-the-nuc).
+`nuc` is a bare-metal NixOS node for development. It installs `git`, `ethtool`, `lm_sensors`, and Claude Code from the `nixpkgs-claude` input (see [deployment.md](deployment.md#claude-code-version)). Antigravity Remote Control is planned. A webcam and an ESP32 connect by USB, and `stefan` belongs to the `video` and `dialout` groups for direct device access.
+
+`NixOS/nodes/nuc/configuration.nix` includes two NUC8 stability workarounds:
+
+- **`pcie_port_pm=off`:** Keeps the Thunderbolt 3 / USB-C root port (`0000:00:1c.4`) out of runtime power management. This prevents `xhci_hcd 0000:6c:00.0` post-resume errors and headless boot hangs when USB-C is empty.
+- **Intel I219-V (`e1000e`) stability:** Sets `SmartPowerDownEnable=0` and runs `nuc-nic-disable-eee.service` (`ethtool --set-eee eno1 eee off`) before `NetworkManager`. This stops `eno1` from flapping between 1000 Mbps, 100 Mbps, and Link Down on Unifi switches.
+
+✅ Running, managed via `Comin`. See [deployment.md](deployment.md#provisioning-the-nuc).
 
 ## Networking
 
