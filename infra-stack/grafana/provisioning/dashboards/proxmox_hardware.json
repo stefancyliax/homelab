@@ -345,7 +345,7 @@
             "uid": "VictoriaMetrics"
           },
           "editorMode": "code",
-          "expr": "last_over_time(W_value{db=\"homeassistant\", entity_id=\"nuc_leistung\"}[1h])",
+          "expr": "last_over_time(W_value{db=\"homeassistant\", entity_id=\"lumi_lumi_plug_maeu01_leistung_3\"}[1h])",
           "legendFormat": "nuc",
           "range": true,
           "refId": "C"
