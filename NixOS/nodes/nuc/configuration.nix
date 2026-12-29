@@ -20,10 +20,14 @@
   hardware.enableRedistributableFirmware = true;
   hardware.cpu.intel.updateMicrocode = true;
 
-  # Keep PCIe root ports out of runtime power management. On this NUC8, empty USB-C
-  # boots drop the Thunderbolt bridge (0000:00:1c.4) and xHCI controller (0000:6c:00.0),
-  # which causes headless boot hangs and "PCI post-resume error -19".
-  boot.kernelParams = [ "pcie_port_pm=off" ];
+  # Disable deep idle power states and PCIe power management. This NUC8 hard-freezes
+  # ~20-30 s after going idle when no active USB device keeps the CPU/PCH awake.
+  boot.kernelParams = [
+    "pcie_port_pm=off"
+    "pcie_aspm=off"
+    "intel_idle.max_cstate=1"
+    "i915.enable_dc=0"
+  ];
 
   # Disable SmartPowerDown on the Intel I219-V (e1000e) NIC.
   boot.extraModprobeConfig = ''

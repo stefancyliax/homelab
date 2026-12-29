@@ -50,7 +50,7 @@ A dedicated physical node for AI inference. Not always online — powers on when
 
 `NixOS/nodes/nuc/configuration.nix` includes two NUC8 stability workarounds:
 
-- **`pcie_port_pm=off`:** Keeps the Thunderbolt 3 / USB-C root port (`0000:00:1c.4`) out of runtime power management. This prevents `xhci_hcd 0000:6c:00.0` post-resume errors and headless boot hangs when USB-C is empty.
+- **Idle and PCIe power-state workarounds:** Sets `pcie_port_pm=off`, `pcie_aspm=off`, `intel_idle.max_cstate=1`, and `i915.enable_dc=0`. This prevents NUC8 idle freezes and empty-USB-C PCIe power-management errors.
 - **Intel I219-V (`e1000e`) stability:** Sets `SmartPowerDownEnable=0` and runs `nuc-nic-disable-eee.service` (`ethtool --set-eee eno1 eee off`) before `NetworkManager`. This stops `eno1` from flapping between 1000 Mbps, 100 Mbps, and Link Down on Unifi switches.
 
 ✅ Running, managed via `Comin`. See [deployment.md](deployment.md#provisioning-the-nuc).
