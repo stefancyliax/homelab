@@ -31,7 +31,7 @@ Use this skill when handling incoming ideas in the `Homelab` Matrix room (`stefa
    - **Recalculate and update `Entropy` on EVERY update of the ticket** (e.g. whenever a Matrix follow-up answers questions or adds new scope).
 5. **Create directly (Option A), refine on follow-ups, and set native GitHub issue states:**
    - **New Matrix thread:** If the idea is concrete enough to capture, immediately create the GitHub issue with `gh issue create -R stefancyliax/homelab`. Only ask 1–2 brief clarifying questions first if the message is too vague to identify what the idea is about.
-   - Attach the `idea` label if it exists in the repo; never fail just because a label does not exist yet.
+   - Attach the `idea` label and one or more category labels (`feature`, `security`, `improvement`) when they exist in the repo. Never fail just because a label does not exist yet.
    - Set the native GitHub issue state via `gh api --method PATCH /repos/stefancyliax/homelab/issues/<nr> -f status="<Draft|Todo>"`:
      - Set `Draft` when open questions remain (`Entropy > 0`).
      - Set `Todo` when all questions are resolved (`Entropy` is `0/10`).
