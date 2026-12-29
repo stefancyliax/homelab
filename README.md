@@ -218,6 +218,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [x] **Retire `hermes-node`:** Removed `hermes-node` from `NixOS/flake.nix`, `NixOS/secrets.nix`, `NixOS/nodes/hermes-node/`, and `NixOS/modules/syncthing.nix`, plus its Syncthing Caddy route and Homepage entries.
 - [x] **Retire `work-tools-node`:** Removed `work-tools-node` from `NixOS/flake.nix`, `NixOS/secrets.nix`, `NixOS/nodes/work-tools-node/`, `work-tools-stack/`, `.github/workflows/dockhand-work-tools.yml`, `infra-stack/victoriametrics/scrape.yml`, `NixOS/nodes/agent-node/agy-rules/asd-ste100.md`, and `.agents/skills/homelab-log-review/SKILL.md`. Delete the `work-tools-stack` entry in Dockhand if still present.
 - [x] **`nuc`:** Bare-metal NixOS node for development (i3-8109U, 16 GB), set up and functional on Ethernet (`10.1.23.5`) with Comin and Agenix. See [deployment.md](docs/deployment.md#provisioning-the-nuc).
+    - [x] Removed `claude-code` from `NixOS/nodes/nuc/configuration.nix` and dropped `pkgs-claude` from `nuc` in `NixOS/flake.nix`.
     - [ ] Move `nuc` to Antigravity Remote Control (`herdr` removed from flake).
 - [ ] **Observability & ingress for new guests:** Scrape targets, Homepage entries and Caddy routes for `vault` and every new node.
 

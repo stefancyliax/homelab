@@ -6,7 +6,7 @@
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     # Only provides the github-runner package; bumped independently of the other inputs
     nixpkgs-runner.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Only provides claude-code on nuc and obsidian-headless on agent-node;
+    # Only provides obsidian-headless on agent-node;
     # bumped independently, so updating it doesn't rebuild the CUDA packages the gpu-worker
     # takes from nixpkgs-unstable
     nixpkgs-claude.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -23,7 +23,7 @@
       system = "x86_64-linux";
       config.allowUnfree = true;
     };
-    # claude-code is unfree
+    # obsidian-headless is unfree
     pkgs-claude = import nixpkgs-claude {
       system = "x86_64-linux";
       config.allowUnfree = true;
@@ -127,9 +127,6 @@
       # Physical Intel NUC, development machine
       "nuc" = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
-        specialArgs = {
-          inherit pkgs-claude;
-        };
         modules = baseModules ++ [
           ./nodes/nuc/configuration.nix
         ];

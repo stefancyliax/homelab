@@ -46,7 +46,7 @@ A dedicated physical node for AI inference. Not always online — powers on when
 | OS | NixOS (managed via `Comin`) |
 | Network | Ethernet only (`10.1.23.5`). Wi-Fi is disabled because USB 3 interference dropped the link and broke routing next to Ethernet. |
 
-`nuc` is a bare-metal NixOS node for development. It installs `git`, `ethtool`, `lm_sensors`, and Claude Code from the `nixpkgs-claude` input (see [deployment.md](deployment.md#claude-code-version)). Antigravity Remote Control is planned. A webcam and an ESP32 connect by USB, and `stefan` belongs to the `video` and `dialout` groups for direct device access.
+`nuc` is a bare-metal NixOS node for development. It installs `git`, `ethtool`, and `lm_sensors`. A webcam and an ESP32 connect over USB. `stefan` belongs to the `video` and `dialout` groups for direct device access. `stefan` plans to add Antigravity Remote Control.
 
 `NixOS/nodes/nuc/configuration.nix` includes two NUC8 stability workarounds:
 
