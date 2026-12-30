@@ -5,6 +5,8 @@ import {
   defineApp,
   defineProvider,
   json,
+  mutation,
+  type MutationContext,
   number,
   object,
   ProviderError,
@@ -27,6 +29,8 @@ const BASE_URL = `https://${HOST}`;
 const MCP_URL = `${BASE_URL}/api/mcp`;
 
 const ENTITY_ID_RE = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+const AUTOMATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const SCRIPT_ID_RE = /^[a-z0-9_]{1,128}$/;
 const DEFAULT_ENTITY_LIMIT = 50;
 const MAX_ENTITY_LIMIT = 500;
 const DEFAULT_SERVICE_LIMIT = 30;
@@ -80,7 +84,9 @@ const homeAssistant = defineProvider({
 });
 
 const requirements = { app: { accounts: { homeAssistant } } };
-type Context = QueryContext<typeof requirements>;
+type QCtx = QueryContext<typeof requirements>;
+type MCtx = MutationContext<typeof requirements>;
+type Context = QCtx | MCtx;
 
 // --- Home Assistant REST helpers ---
 
@@ -156,6 +162,53 @@ async function haGetJson<T>(ctx: Context, path: string): Promise<T> {
   } catch {
     throw new Error(`Home Assistant GET ${path} returned non-JSON response: ${text.slice(0, 300)}`);
   }
+}
+
+async function haSendJson<T>(ctx: Context, method: "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+  const response = await haRequest(ctx, path, {
+    method,
+    headers: {
+      accept: "application/json",
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await response.text();
+  if (response.status === 404) {
+    throw new Error(`Home Assistant resource not found: ${path}`);
+  }
+  if (!response.ok) {
+    throw new Error(`Home Assistant ${method} ${path} failed (HTTP ${response.status}): ${text.slice(0, 500)}`);
+  }
+  if (text.trim() === "") return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Home Assistant ${method} ${path} returned non-JSON response: ${text.slice(0, 300)}`);
+  }
+}
+
+function validateAutomationId(raw: string): string {
+  const id = raw.trim();
+  if (!AUTOMATION_ID_RE.test(id)) {
+    throw new Error(
+      `Invalid automation id ${JSON.stringify(raw)}. Use 1-128 letters, digits, underscores, or hyphens (not the "automation." entity_id).`,
+    );
+  }
+  return id;
+}
+
+function validateScriptId(raw: string): string {
+  const id = raw.trim();
+  if (id.startsWith("script.")) {
+    throw new Error(
+      `Invalid script id ${JSON.stringify(raw)}. Pass only the object_id without the "script." prefix (for example ${JSON.stringify(id.slice("script.".length))}).`,
+    );
+  }
+  if (!SCRIPT_ID_RE.test(id)) {
+    throw new Error(`Invalid script id ${JSON.stringify(raw)}. Use 1-128 lowercase letters, digits, or underscores.`);
+  }
+  return id;
 }
 
 async function haRenderTemplateJson<T>(ctx: Context, template: string): Promise<T> {
@@ -506,12 +559,168 @@ const listServices = query(
   },
 );
 
+// --- Automation & Script config tools (automations.yaml / scripts.yaml) ---
+
+const getAutomation = query(
+  {
+    description:
+      "Read the configuration of a UI-managed Home Assistant automation (automations.yaml) by its config id. Find an existing automation's config id via getEntity on automation.<name> (attributes.id).",
+    input: object({
+      id: string({
+        description: 'Automation config id (from attributes.id, such as "1712345678901" or "commute_updates").',
+        minLength: 1,
+      }),
+    }),
+    output: object({
+      id: string(),
+      config: record(json()),
+    }),
+  },
+  async (ctx: QCtx, input) => {
+    const id = validateAutomationId(input.id);
+    const config = await haGetJson<Record<string, unknown>>(ctx, `/api/config/automation/config/${id}`);
+    return { id, config };
+  },
+);
+
+const saveAutomation = mutation(
+  {
+    description:
+      "Create or overwrite a UI-managed Home Assistant automation in automations.yaml and hot-reload it immediately. Requires approval. Cannot edit automations defined in packages or custom YAML includes.",
+    approval: always(),
+    input: object({
+      id: string({
+        description:
+          'Unique automation config id (letters, digits, underscores, or hyphens). Reuse an existing id from attributes.id to update it.',
+        minLength: 1,
+      }),
+      config: record(json(), {
+        description:
+          "Full Home Assistant automation configuration object (alias, description, triggers/trigger, conditions/condition, actions/action, mode, or use_blueprint). The id field is set automatically.",
+      }),
+    }),
+    output: object({
+      id: string(),
+      saved: boolean(),
+      result: json(),
+    }),
+  },
+  async (ctx: MCtx, input) => {
+    const id = validateAutomationId(input.id);
+    const payload = { ...input.config, id };
+    const result = await haSendJson<unknown>(ctx, "POST", `/api/config/automation/config/${id}`, payload);
+    return { id, saved: true, result };
+  },
+);
+
+const deleteAutomation = mutation(
+  {
+    description:
+      "Delete a UI-managed Home Assistant automation from automations.yaml and hot-reload. Requires approval.",
+    approval: always(),
+    input: object({
+      id: string({
+        description: "Automation config id (from attributes.id) to delete.",
+        minLength: 1,
+      }),
+    }),
+    output: object({
+      id: string(),
+      deleted: boolean(),
+      result: json(),
+    }),
+  },
+  async (ctx: MCtx, input) => {
+    const id = validateAutomationId(input.id);
+    const result = await haSendJson<unknown>(ctx, "DELETE", `/api/config/automation/config/${id}`);
+    return { id, deleted: true, result };
+  },
+);
+
+const getScript = query(
+  {
+    description:
+      "Read the configuration of a UI-managed Home Assistant script (scripts.yaml) by its object_id (the part after script.).",
+    input: object({
+      id: string({
+        description: 'Script object_id without the "script." prefix (for example "goodnight_routine").',
+        minLength: 1,
+      }),
+    }),
+    output: object({
+      id: string(),
+      entity_id: string(),
+      config: record(json()),
+    }),
+  },
+  async (ctx: QCtx, input) => {
+    const id = validateScriptId(input.id);
+    const config = await haGetJson<Record<string, unknown>>(ctx, `/api/config/script/config/${id}`);
+    return { id, entity_id: `script.${id}`, config };
+  },
+);
+
+const saveScript = mutation(
+  {
+    description:
+      "Create or overwrite a UI-managed Home Assistant script in scripts.yaml and hot-reload it immediately. Requires approval. Cannot edit scripts defined in packages or custom YAML includes.",
+    approval: always(),
+    input: object({
+      id: string({
+        description:
+          'Script object_id without the "script." prefix (lowercase letters, digits, underscores). Creates or updates script.<id>.',
+        minLength: 1,
+      }),
+      config: record(json(), {
+        description:
+          "Full Home Assistant script configuration object (alias, sequence, optional description, fields, mode, icon).",
+      }),
+    }),
+    output: object({
+      id: string(),
+      entity_id: string(),
+      saved: boolean(),
+      result: json(),
+    }),
+  },
+  async (ctx: MCtx, input) => {
+    const id = validateScriptId(input.id);
+    const result = await haSendJson<unknown>(ctx, "POST", `/api/config/script/config/${id}`, input.config);
+    return { id, entity_id: `script.${id}`, saved: true, result };
+  },
+);
+
+const deleteScript = mutation(
+  {
+    description: "Delete a UI-managed Home Assistant script from scripts.yaml and hot-reload. Requires approval.",
+    approval: always(),
+    input: object({
+      id: string({
+        description: 'Script object_id without the "script." prefix to delete.',
+        minLength: 1,
+      }),
+    }),
+    output: object({
+      id: string(),
+      entity_id: string(),
+      deleted: boolean(),
+      result: json(),
+    }),
+  },
+  async (ctx: MCtx, input) => {
+    const id = validateScriptId(input.id);
+    const result = await haSendJson<unknown>(ctx, "DELETE", `/api/config/script/config/${id}`);
+    return { id, entity_id: `script.${id}`, deleted: true, result };
+  },
+);
+
 const instructions = `
-Home Assistant access (\`${BASE_URL}\`) combining read-only REST discovery with the native Assist MCP server.
+Home Assistant access (\`${BASE_URL}\`) combining REST discovery, automation/script management, and the native Assist MCP server.
 
 - Use \`searchEntities\` to look up exact \`entity_id\` values, areas, devices, labels, and states across all Home Assistant entities (including entities not exposed to Assist).
-- Use \`getEntity\` with an exact \`entity_id\` to inspect all attributes when building automation triggers, conditions, or templates.
+- Use \`getEntity\` with an exact \`entity_id\` to inspect all attributes (including \`attributes.id\` for existing automations) when building triggers, conditions, or templates.
 - Use \`listServices\` to check exact \`domain.service\` action names, target rules, and field schemas for automations and scripts.
+- Use \`getAutomation\` / \`getScript\` to inspect existing UI-managed configs (\`automations.yaml\` / \`scripts.yaml\`), and \`saveAutomation\` / \`deleteAutomation\` / \`saveScript\` / \`deleteScript\` (all require user approval) to install, update, or remove them.
 - Use \`assist.*\` tools for Assist live context, controlling devices, broadcasting messages, and managing to-do lists.
 `;
 
@@ -548,12 +757,18 @@ export default defineApp(requirements, async ({ app, cache, signal }) => {
         searchEntities,
         getEntity,
         listServices,
+        getAutomation,
+        saveAutomation,
+        deleteAutomation,
+        getScript,
+        saveScript,
+        deleteScript,
         assist,
       },
       {
         title: "Home Assistant",
         description:
-          "Home Assistant entity/service discovery (REST API) and Assist MCP tools (https://homeassistant.home.stefancyliax.de).",
+          "Home Assistant entity/service discovery, automation and script management (REST API), and Assist MCP tools (https://homeassistant.home.stefancyliax.de).",
         instructions,
       },
     ),

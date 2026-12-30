@@ -83,16 +83,17 @@ mode: single
 
 `Executor` exposes Home Assistant to AI agents as the `home-assistant` app (source in `agent-tools-stack/executor-apps/home-assistant/`). See [architecture.md](architecture.md#agent-tools-node-nixos-vm) for the `Executor` setup.
 
-The app combines two interfaces over one shared Long-Lived Access Token:
+The app combines three tool groups over one shared Long-Lived Access Token:
 
 - **Read-only REST queries (`searchEntities`, `getEntity`, `listServices`):** Query `/api/states`, `/api/states/<entity_id>`, `/api/template`, and `/api/services`. These tools return exact `entity_id` values, areas, devices, labels, full attributes, and action schemas for all entities.
+- **Automation and script config tools (`getAutomation`, `saveAutomation`, `deleteAutomation`, `getScript`, `saveScript`, `deleteScript`):** Read, save, and delete UI-managed items in `automations.yaml` and `scripts.yaml` via `/api/config/automation/config/<id>` and `/api/config/script/config/<id>`. Home Assistant hot-reloads changes immediately. These tools cannot edit items in `packages/` or custom YAML includes.
 - **Assist MCP tools (`assist.*`):** Proxy Home Assistant's native Model Context Protocol Server (`/api/mcp`). Home Assistant's Assist API omits `entity_id` values and covers only Assist-exposed entities.
 
 | Aspect | Detail |
 |---|---|
 | Upstream endpoints | `https://homeassistant.home.stefancyliax.de/api/mcp` and `/api/*` via `Caddy` (no `Authelia` `forward_auth`) |
 | Authentication | Shared app-level Long-Lived Access Token (`Authorization: Bearer <token>`), restricted to `homeassistant.home.stefancyliax.de` and verified by `mcpHealth` |
-| Approvals | `Executor` requires approval only for `assist.*` tools with `destructiveHint: true`. `searchEntities`, `getEntity`, `listServices`, and read-only Assist tools (`homeassistant__GetLiveContext`, `llm__GetDateTime`, `todo__get_items`) run as queries |
+| Approvals | `Executor` requires approval for `saveAutomation`, `deleteAutomation`, `saveScript`, `deleteScript`, and `assist.*` tools with `destructiveHint: true`. All read tools (`searchEntities`, `getEntity`, `listServices`, `getAutomation`, `getScript`, `homeassistant__GetLiveContext`, `llm__GetDateTime`, `todo__get_items`) run as queries |
 
 ## IoT VLAN
 
