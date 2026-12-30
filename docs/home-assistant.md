@@ -79,15 +79,20 @@ actions:
 mode: single
 ```
 
-## Agent Access (MCP via Executor)
+## Agent Access (MCP and REST via Executor)
 
-Home Assistant's built-in **Model Context Protocol Server** integration (`/api/mcp`) is exposed to AI agents through [Executor](architecture.md#agent-tools-node-nixos-vm) as the `home-assistant` app (source tracked in `agent-tools-stack/executor-apps/home-assistant/`).
+`Executor` exposes Home Assistant to AI agents as the `home-assistant` app (source in `agent-tools-stack/executor-apps/home-assistant/`). See [architecture.md](architecture.md#agent-tools-node-nixos-vm) for the `Executor` setup.
+
+The app combines two interfaces over one shared Long-Lived Access Token:
+
+- **Read-only REST queries (`searchEntities`, `getEntity`, `listServices`):** Query `/api/states`, `/api/states/<entity_id>`, `/api/template`, and `/api/services`. These tools return exact `entity_id` values, areas, devices, labels, full attributes, and action schemas for all entities.
+- **Assist MCP tools (`assist.*`):** Proxy Home Assistant's native Model Context Protocol Server (`/api/mcp`). Home Assistant's Assist API omits `entity_id` values and covers only Assist-exposed entities.
 
 | Aspect | Detail |
 |---|---|
-| Upstream endpoint | `https://homeassistant.home.stefancyliax.de/api/mcp` (via Caddy, no Authelia `forward_auth`) |
-| Authentication | Shared app-level Long-Lived Access Token (`Authorization: Bearer <token>`), restricted to `homeassistant.home.stefancyliax.de` via Executor credential placement (`hosts` + `bearer`) and verified by `mcpHealth` |
-| Approvals | Only tools marked `destructiveHint: true` by Home Assistant require approval; read-only tools (`homeassistant__GetLiveContext`, `llm__GetDateTime`, `todo__get_items`) are explicitly classified as queries |
+| Upstream endpoints | `https://homeassistant.home.stefancyliax.de/api/mcp` and `/api/*` via `Caddy` (no `Authelia` `forward_auth`) |
+| Authentication | Shared app-level Long-Lived Access Token (`Authorization: Bearer <token>`), restricted to `homeassistant.home.stefancyliax.de` and verified by `mcpHealth` |
+| Approvals | `Executor` requires approval only for `assist.*` tools with `destructiveHint: true`. `searchEntities`, `getEntity`, `listServices`, and read-only Assist tools (`homeassistant__GetLiveContext`, `llm__GetDateTime`, `todo__get_items`) run as queries |
 
 ## IoT VLAN
 
