@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, pkgs-agents, ... }:
 
 let
   # Guarded by `pathExists` so flake evaluation and Comin keep working until
@@ -56,16 +56,36 @@ in
   # Required by pkgs.vscode-extensions.mhutchie.git-graph.
   nixpkgs.config.allowUnfree = true;
 
-  # Keep stefan's systemd user manager running without a login so `agy remote-control`
-  # stays online continuously.
+  # Keep stefan's systemd user manager running without a login for user background processes.
   users.users.stefan.linger = true;
 
-  # ── Antigravity (agy) ───────────────────────────────────────────────────────────────
-  # Installed upstream as stefan (`curl -fsSL https://antigravity.google/cli/install.sh | bash`,
-  # into ~/.local/bin/agy) so its built-in auto-updater stays current. Runs through nix-ld
-  # (modules/hermes.nix). Register Remote Control once as stefan:
-  #   agy remote-control start --name dev-node
+  # ── SSH access to all NixOS nodes ───────────────────────────────────────────────────
+  # Grants stefan direct SSH access to all NixOS nodes as `stefan` with pinned
+  # known_hosts, host aliases, and an Agenix-decrypted Ed25519 key
+  # (NixOS/modules/node-ssh-access.nix).
+  homelab.sshClient = {
+    enable = true;
+    localUser = "stefan";
+    localGroup = "users";
+    targetUser = "stefan";
+    secretName = "dev-node-ssh-key";
+  };
+
+  # ── Antigravity (agy) & local user tools ────────────────────────────────────────────
+  # Antigravity (`agy`) comes declaratively from `pkgs-agents.antigravity-cli` and runs
+  # Remote Control as a NixOS systemd service (`agy-remote-control.service`) once `stefan`
+  # signs in with `agy`. Keep `~/.local/bin` on PATH for `uv` and user tools.
   environment.localBinInPath = true;
+
+  environment.systemPackages = [
+    pkgs-agents.antigravity-cli
+  ];
+
+  services.agy-remote-control = {
+    enable = true;
+    user = "stefan";
+    extraPath = [ "/home/stefan/.local" ];
+  };
 
   # ── Browser VS Code (code-server) ───────────────────────────────────────────────────
   # Exposed only through Caddy on infra-node (10.1.23.184) behind Authelia forward_auth
@@ -85,12 +105,12 @@ in
     extraArguments = [ "/home/stefan/workspace" ];
   };
 
-  # Expose ~/.local/bin (agy), setuid wrappers (sudo), and the system toolchain
-  # (/run/current-system/sw/bin) to code-server extensions and terminals.
+  # Expose setuid wrappers (sudo), system packages (including agy), and ~/.local/bin
+  # (uv and user tools) to code-server extensions and terminals.
   systemd.services.code-server.path = [
-    "/home/stefan/.local"
     "/run/wrappers"
     "/run/current-system/sw"
+    "/home/stefan/.local"
   ];
 
   networking.firewall.extraCommands = ''

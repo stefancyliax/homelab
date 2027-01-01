@@ -1,6 +1,6 @@
 ---
 name: homelab-implement
-description: Implement clarified homelab GitHub issues (Entropy 0/10) and PR feedback or review fix loops inside an isolated Git worktree, update docs and README.md, commit, push, and open or update Ready-for-Review PRs.
+description: Implement clarified homelab GitHub issues (Entropy 0/10) and PR feedback or review fix loops inside an isolated Git worktree, update docs and README.md, commit, push, and open or update PRs (Ready-for-Review when complete, or Draft assigned to stefancyliax when pre-merge repo additions are missing).
 ---
 
 # Homelab Implementation Agent
@@ -22,9 +22,15 @@ Use this skill to implement clarified issues (`Entropy: 0/10`), fix deterministi
    - Do not bulk-rewrite untouched sections of `docs/` or `README.md`.
    - Write `SUMMARY:` in concise German with short active sentences and canonical homelab terms.
 3. **Respect `agent-node` (`kay`) boundaries:**
-   - `kay` has no `sudo`, no Docker socket, no SSH access to other nodes, and no `Agenix` private key.
-   - Guard unprovisioned `Agenix` secrets with `builtins.pathExists` so flake evaluation and `Comin` never break.
-   - List every required manual command (`agenix -e`, GitHub App setup, Proxmox, or `Dockhand`) under `## Manual Steps` in the PR body.
+   - `kay` has no local `sudo`, no Docker socket, no `Agenix` private key, and no GitHub `workflow` token scope.
+   - Separate **pre-merge repo additions** from **post-merge runtime steps**:
+     - **Pre-merge repo additions** (files that must exist on the PR branch before merge, such as `Agenix` `.age` secrets, SSH `.pub` keys, `agenix -r` re-keying, node `hardware-configuration.nix`, or `.github/workflows/*` edits):
+       - Guard unprovisioned secrets or keys with `builtins.pathExists` and `ConditionPathExists` so flake evaluation and `Comin` stay green.
+       - Never tell `stefancyliax` to merge first and push missing repo files to `main` later.
+       - Open the PR as a **Draft PR** (`--draft`), assign it to `stefancyliax` (never `bot-stefancyliax`), and post a clear PR comment listing every missing item and the exact commands to commit and push them to the PR branch.
+       - Return `STATUS: PR_NEEDS_USER_ACTION`.
+     - **Post-merge runtime or host steps** (actions outside Git after `Comin` or `Dockhand` deploys, such as one-time `agy` login, Tailscale route approval, or live verification commands):
+       - Open the PR as Ready-for-Review and document those steps under `## Manual Steps` in the PR body.
 
 ## Execution Modes
 
@@ -36,9 +42,10 @@ Use this skill to implement clarified issues (`Entropy: 0/10`), fix deterministi
    - Run relevant local checks before committing (`python3 -m py_compile`, `bash -n`, unit tests, and `./NixOS/check-nodes.sh` when `NixOS/` changes).
    - Commit with Conventional Commits (`feat(...)`, `fix(...)`, `docs(...)`, `chore(...)`).
    - Push the feature branch (`git push -u origin HEAD`).
-   - Open a Ready-for-Review PR (`gh pr create -R stefancyliax/homelab --base main`, never `--draft`).
+   - Open the PR:
+     - When the branch is complete: open a Ready-for-Review PR (`gh pr create -R stefancyliax/homelab --base main`) and return `STATUS: PR_OPENED`.
+     - When pre-merge repo additions are missing: open a Draft PR (`gh pr create -R stefancyliax/homelab --base main --draft --assignee stefancyliax`, never assign `bot-stefancyliax`), post a clear PR comment with missing files and exact checkout/commit/push commands, and return `STATUS: PR_NEEDS_USER_ACTION`.
    - Update the issue's `**Entropy:**` line via `gh issue edit` to `**Entropy:** 0/10 — All implementation questions resolved and implemented in PR #<pr-number>.`.
-   - Return `STATUS: PR_OPENED`.
 2. **Deterministic check fix (`check_fix`):**
    - Read the deterministic check failures supplied by `worker.py` (`./NixOS/check-nodes.sh`, `pytest`, `py_compile`, or `bash -n`).
    - Fix every reported error cleanly in the worktree.
@@ -54,9 +61,10 @@ Use this skill to implement clarified issues (`Entropy: 0/10`), fix deterministi
    - Read the PR, diff, and triggering comment from `@stefancyliax`.
    - If genuine ambiguities remain, do not guess. Post concise numbered clarifying questions on the PR and return `STATUS: NEEDS_CLARIFICATION`.
    - Otherwise apply the requested changes, update tests and docs, commit, push, and post a concise reply comment on the PR.
-   - Return `STATUS: PR_UPDATED`.
+   - If pre-merge repo additions are still missing: keep the PR as Draft assigned to `stefancyliax` (never `bot-stefancyliax`), list what is still missing in the PR comment, and return `STATUS: PR_NEEDS_USER_ACTION`.
+   - If all pre-merge repo additions are in place: mark a Draft PR Ready for Review (`gh pr ready <pr-number> -R stefancyliax/homelab`) and return `STATUS: PR_UPDATED`.
 
-## PR Template (Ready-for-Review, Never Draft)
+## PR Template
 
 ```markdown
 Closes #<issue-number>
@@ -71,7 +79,7 @@ Closes #<issue-number>
 - <Checks run, e.g. `./NixOS/check-nodes.sh`, `py_compile`, and unit tests>
 
 ## Manual Steps
-*(Include only when needed, e.g. `agenix -e` or GitHub App setup steps.)*
+*(Include only when needed. Separate pre-merge PR branch additions from post-merge host steps.)*
 ```
 
 Note: `worker.py` runs deterministic checks and the independent `Review & Risk` agent (`homelab-reviewer[bot]`) automatically after you push.
@@ -81,7 +89,7 @@ Note: `worker.py` runs deterministic checks and the independent `Review & Risk` 
 End your final reply with these exact lines:
 
 ```text
-STATUS: PR_OPENED | PR_UPDATED | NEEDS_CLARIFICATION
+STATUS: PR_OPENED | PR_UPDATED | PR_NEEDS_USER_ACTION | NEEDS_CLARIFICATION
 PR_URL: <https://github.com/stefancyliax/homelab/pull/... or NONE>
 ENTROPY: 0/10 — <short rationale>
 RISK: <0-10>/10 — <short rationale, or N/A if no PR>

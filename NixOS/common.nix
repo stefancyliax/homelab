@@ -1,6 +1,10 @@
 { config, pkgs, ... }:
 
 {
+  imports = [
+    ./modules/node-ssh-access.nix
+  ];
+
   # Networking
   networking.networkmanager.enable = true;
 

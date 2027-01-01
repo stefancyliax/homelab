@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, pkgs-agents, ... }:
 
 let
   matrixFormat = import ./lib/matrix-format.nix { inherit pkgs; };
@@ -76,7 +76,7 @@ in
       REPO_DIR = repoDir;
       STATE_DIR = "/home/kay/.local/state/agy-github-worker";
       POLL_INTERVAL = "60";
-      AGY_BIN = "/home/kay/.local/bin/agy";
+      AGY_BIN = "${pkgs-agents.antigravity-cli}/bin/agy";
       BWRAP_BIN = "${pkgs.bubblewrap}/bin/bwrap";
       AGY_SPEC_MODEL = "gemini-4-neon-high";
       AGY_IMPL_MODEL = "gemini-4-neon-high";

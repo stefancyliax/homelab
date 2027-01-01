@@ -8,8 +8,10 @@ from `stefancyliax` and orchestrates three specialized agents plus deterministic
   the issue body, and scores `Entropy` (0-10) until `0/10`.
 - 2. Implementation agent (`homelab-implement`, isolated Git worktree, `bot-stefancyliax`):
   implements clarified issues (`Entropy: 0/10`), fixes deterministic check failures or
-  `REQUEST_CHANGES` review findings, and handles PR comments (every comment on
-  `bot-stefancyliax` PRs without `@mention`; `@bot-stefancyliax` mentions on manual PRs).
+  `REQUEST_CHANGES` review findings, handles PR comments (every comment on
+  `bot-stefancyliax` PRs without `@mention`; `@bot-stefancyliax` mentions on manual PRs),
+  and opens either a Ready-for-Review PR or a Draft PR assigned to `stefancyliax`
+  (`PR_NEEDS_USER_ACTION`) when pre-merge repo additions are required.
 - 3. Deterministic checks (`worker.py`): runs `./NixOS/check-nodes.sh` (for `NixOS/`
   edits), `pytest`, `python3 -m py_compile`, and `bash -n`, feeding failures back to
   Implementation within `MAX_FIX_LOOPS`.
@@ -256,7 +258,7 @@ class Config:
             state_dir=state_dir,
             worktrees_dir=state_dir / "worktrees",
             poll_interval=max(15.0, float(os.environ.get("POLL_INTERVAL", "60"))),
-            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
             agy_spec_model=spec_model,
             agy_impl_model=impl_model,
             agy_review_model=review_model,
@@ -786,6 +788,44 @@ class GitHubWorker:
         except Exception as exc:
             LOG.warning("Failed to comment on #%d: %s", number, exc)
 
+    async def set_pr_assignees(self, pr_number: int, assignees: list[str]) -> None:
+        """Replace PR assignees (for example assigning stefancyliax and removing the bot)."""
+        try:
+            resp = await self.gh_http.patch(
+                self._repo_path(f"/issues/{pr_number}"), json={"assignees": assignees}
+            )
+            if resp.status_code >= 400:
+                LOG.warning(
+                    "set_pr_assignees(%s, %r) returned %s: %s",
+                    pr_number,
+                    assignees,
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except Exception as exc:
+            LOG.warning("set_pr_assignees(%s, %r) failed: %s", pr_number, assignees, exc)
+
+    async def convert_pr_to_draft(self, node_id: str) -> None:
+        """Convert an open PR to Draft via GitHub GraphQL API when manual pre-merge additions are missing."""
+        query = (
+            "mutation($id: ID!) { "
+            "convertPullRequestToDraft(input: { pullRequestId: $id }) { "
+            "pullRequest { isDraft } } }"
+        )
+        try:
+            resp = await self.gh_http.post(
+                "/graphql", json={"query": query, "variables": {"id": node_id}}
+            )
+            if resp.status_code >= 400:
+                LOG.warning(
+                    "convert_pr_to_draft(%s) returned %s: %s",
+                    node_id,
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except Exception as exc:
+            LOG.warning("convert_pr_to_draft(%s) failed: %s", node_id, exc)
+
     async def submit_pr_review(
         self,
         pr_number: int,
@@ -1266,10 +1306,14 @@ class GitHubWorker:
             "Remember: stay strictly inside this worktree, never modify `.github/workflows/*`, never commit to `main`, "
             "update relevant `docs/` and `README.md` tasks, and follow pragmatic ASD-STE100 English for new docs, PRs, "
             "and comments (no bulk rewrites of untouched sections). Commit with Conventional Commits and push with "
-            "`git push -u origin HEAD`. For new issues, open a Ready-for-Review PR (`Closes #<n>`, never `--draft`) and "
-            "update the issue `**Entropy:**` line with the PR number. `worker.py` runs deterministic checks and the "
-            "independent Review & Risk agent automatically after you finish. End with the required "
-            "STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (SUMMARY in concise German)."
+            "`git push -u origin HEAD`. For new issues, update the issue `**Entropy:**` line with the PR number. "
+            "If pre-merge repo additions that only `@stefancyliax` can commit are missing (such as `Agenix` `.age` "
+            "secrets, SSH keys, hardware configs, or `.github/workflows/*` edits), open or keep a Draft PR (`--draft`), "
+            "assign it to `stefancyliax` (never `bot-stefancyliax`), post a clear PR comment listing what is missing "
+            "and the exact steps to commit and push to the PR branch, and return `STATUS: PR_NEEDS_USER_ACTION`. "
+            "Otherwise open a Ready-for-Review PR (`Closes #<n>`) or mark a Draft PR Ready for Review once complete. "
+            "`worker.py` runs deterministic checks and the independent Review & Risk agent automatically after you "
+            "finish. End with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (SUMMARY in concise German)."
         )
         return "\n".join(lines)
 
@@ -1376,7 +1420,7 @@ class GitHubWorker:
         )
 
         env = os.environ.copy()
-        env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+        env["PATH"] = f"/run/current-system/sw/bin:/home/kay/.local/bin:{env.get('PATH', '')}"
 
         LOG.info(
             "Running agy (cwd=%s, model=%s, resume=%s, readonly=%s)",
@@ -1646,6 +1690,7 @@ class GitHubWorker:
         """Run deterministic checks + Review & Risk with up to MAX_FIX_LOOPS auto-fix retries."""
         issue_num: int | None = item.get("issue_number")
         fix_loops = 0
+        latest_footer: dict[str, str] = dict(initial_footer or {})
         tracked_pr_num: int | None = trigger.number if trigger.is_pr else item.get("pr_number")
         if tracked_pr_num is not None:
             self.processing_prs.add(tracked_pr_num)
@@ -1683,6 +1728,10 @@ class GitHubWorker:
                     )
                     if fix_res.conversation_id or impl_conv_id:
                         item["impl_conversation_id"] = fix_res.conversation_id or impl_conv_id
+                    fix_footer = parse_footer_fields(fix_res.response)
+                    for key, val in fix_footer.items():
+                        if val:
+                            latest_footer[key] = val
                     check_report = await self.run_deterministic_checks(
                         wt_path,
                         enforce_workflow_guard=is_bot_pr,
@@ -1791,6 +1840,10 @@ class GitHubWorker:
                         )
                         if fix_res.conversation_id or impl_conv_id:
                             item["impl_conversation_id"] = fix_res.conversation_id or impl_conv_id
+                        fix_footer = parse_footer_fields(fix_res.response)
+                        for key, val in fix_footer.items():
+                            if val:
+                                latest_footer[key] = val
                         continue
 
                     # Exhausted MAX_FIX_LOOPS -> escalate to @stefancyliax
@@ -1823,11 +1876,24 @@ class GitHubWorker:
                     return
 
                 # Review finished without further auto-fix loops
+                latest_status = latest_footer.get("status", "").upper()
+                needs_user_action = latest_status == "PR_NEEDS_USER_ACTION"
+
+                if needs_user_action:
+                    await self.set_pr_assignees(pr_num, [self.config.allowed_actor])
+                    if not pr_obj.get("draft") and pr_obj.get("node_id"):
+                        await self.convert_pr_to_draft(str(pr_obj["node_id"]))
+
                 if not trigger.is_pr:
                     await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
                     if not item.get("issue_pr_commented"):
+                        pr_intro = (
+                            f"Draft PR opened (assigned to @{self.config.allowed_actor} — manual additions needed before merge): {pr_url}"
+                            if needs_user_action
+                            else f"PR opened: {pr_url}"
+                        )
                         comment_lines = [
-                            f"PR opened: {pr_url}",
+                            pr_intro,
                             "",
                             "- **Entropy:** 0/10",
                             f"- **Risk:** {review_outcome.risk}",
@@ -1836,13 +1902,18 @@ class GitHubWorker:
                         await self.post_issue_comment(trigger.number, "\n".join(comment_lines))
                         item["issue_pr_commented"] = True
 
-                await self.add_reaction(trigger, "rocket")
+                await self.add_reaction(trigger, "+1" if needs_user_action else "rocket")
 
                 if notify_matrix_on_success:
-                    init_status = (initial_footer or {}).get("status", "").upper()
-                    is_update = trigger.is_pr or init_status == "PR_UPDATED"
-                    icon = "🔄 PR aktualisiert" if is_update else "🚀 PR bereit zum Review"
-                    summary = review_outcome.summary_de or (initial_footer or {}).get("summary", "")
+                    if needs_user_action:
+                        icon = "🛠️ PR braucht deine Zuarbeit"
+                        summary = latest_footer.get("summary", "") or review_outcome.summary_de
+                    elif trigger.is_pr or latest_status == "PR_UPDATED":
+                        icon = "🔄 PR aktualisiert"
+                        summary = review_outcome.summary_de or latest_footer.get("summary", "")
+                    else:
+                        icon = "🚀 PR bereit zum Review"
+                        summary = review_outcome.summary_de or latest_footer.get("summary", "")
                     await self._notify_matrix_pr_result(
                         icon=icon,
                         pr_label=f"#{pr_num}",

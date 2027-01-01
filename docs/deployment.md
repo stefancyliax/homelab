@@ -272,6 +272,22 @@ nix flake update nixpkgs-runner
    journalctl -u comin.service -n 30 --no-pager
    ```
 
+#### Agent CLI Versions
+
+`agent-node`, `dev-node`, and `nuc` install fast-moving agent CLIs from a dedicated `nixpkgs-agents` input (`nixos-unstable`):
+
+- `antigravity-cli` (`agy`) on `agent-node`, `dev-node`, and `nuc`
+- `obsidian-headless` (`ob`) on `agent-node`
+
+These packages cannot self-update from the Nix store. `nixos-flake-updater` bumps `nixpkgs-agents` weekly, and `Comin` restarts `agy-remote-control.service` on the new binary. Keeping `nixpkgs-agents` separate from `nixpkgs-unstable` avoids rebuilding CUDA packages on `gpu-worker`.
+
+Run this command to bump `nixpkgs-agents` by hand:
+
+```bash
+cd NixOS
+nix flake update nixpkgs-agents
+```
+
 ### Provisioning `dev-node`
 
 `dev-node` runs on `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) as a clone of the OVMF NixOS template. Follow these steps to bring `dev-node` online:
@@ -294,12 +310,58 @@ nix flake update nixpkgs-runner
    ```bash
    sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#dev-node'
    ```
-8. Install `agy` upstream as `stefan`, sign in, connect `Executor`, and start Remote Control:
+8. Sign in to `agy` as `stefan`, connect `Executor`, and start `agy-remote-control.service`:
    ```bash
-   curl -fsSL https://antigravity.google/cli/install.sh | bash
-   agy remote-control start --name dev-node
+   agy
+   sudo systemctl start agy-remote-control.service
    ```
 9. Verify `code-server` at `https://code.home.stefancyliax.de` behind `Authelia` (`two_factor`, `group:admins`).
+
+### SSH Access from `agent-node` and `dev-node`
+
+`NixOS/modules/node-ssh-access.nix` grants direct SSH access from `agent-node` (`kay`) and `dev-node` (`stefan`) to all 11 NixOS nodes. Proxmox hosts (`phil` and `vault`) remain out of scope.
+
+- **Target accounts:** `NixOS/common.nix` imports `node-ssh-access.nix` on every NixOS node. Each node creates the `agent` user (`wheel` and `docker` groups, locked password, passwordless `sudo`). `dev-node` connects to the existing `stefan` account.
+- **Key isolation:** `agent-node` and `dev-node` use separate Ed25519 key pairs so you can revoke either key independently. `authorized_keys` pins each key to its source IP (`from="10.1.23.34"` or `from="10.1.23.111"`) and disables agent and X11 forwarding.
+- **Client config:** `agent-node` and `dev-node` enable `homelab.sshClient`. The module pins host keys for all 11 NixOS nodes in `/etc/ssh/ssh_known_hosts` and defines host aliases with `IdentitiesOnly yes`.
+- **Evaluation guards:** `builtins.pathExists` guards both `.pub` files and both `age.secrets` entries. `./NixOS/check-nodes.sh` and `Comin` continue to pass before you generate the keys.
+
+#### One-Time Key Setup
+
+Run these steps on a workstation with `stefan`'s `Agenix` private key:
+
+1. Generate two passphrase-free Ed25519 key pairs in a temporary directory:
+   ```bash
+   TMPDIR=$(mktemp -d)
+   ssh-keygen -t ed25519 -N "" -C "kay@agent-node" -f "$TMPDIR/agent-node-ssh-key"
+   ssh-keygen -t ed25519 -N "" -C "stefan@dev-node" -f "$TMPDIR/dev-node-ssh-key"
+   ```
+2. Copy both public keys into `NixOS/secrets/`:
+   ```bash
+   cp "$TMPDIR/agent-node-ssh-key.pub" NixOS/secrets/agent-node-ssh-key.pub
+   cp "$TMPDIR/dev-node-ssh-key.pub" NixOS/secrets/dev-node-ssh-key.pub
+   ```
+3. Encrypt both private keys with `Agenix` from `NixOS/`:
+   ```bash
+   cd NixOS
+   nix run github:ryantm/agenix -- -e secrets/agent-node-ssh-key.age < "$TMPDIR/agent-node-ssh-key"
+   nix run github:ryantm/agenix -- -e secrets/dev-node-ssh-key.age < "$TMPDIR/dev-node-ssh-key"
+   ```
+4. Delete the temporary directory after encryption succeeds:
+   ```bash
+   rm -rf "$TMPDIR"
+   ```
+5. Commit the two `.pub` files and the two `.age` files.
+6. Push the commit to `main`.
+7. Wait for `Comin` to deploy across all NixOS nodes.
+8. Verify non-interactive SSH access from `agent-node` as `kay`:
+   ```bash
+   ssh -o BatchMode=yes infra-node 'whoami && sudo -n true && docker ps >/dev/null && echo OK'
+   ```
+9. Verify non-interactive SSH access from `dev-node` as `stefan`:
+   ```bash
+   ssh -o BatchMode=yes infra-node 'whoami && sudo -n true && docker ps >/dev/null && echo OK'
+   ```
 
 ## Deployment Commands
 
