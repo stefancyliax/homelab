@@ -27,7 +27,9 @@ from `stefancyliax` and orchestrates three specialized agents plus deterministic
 Posts Matrix notifications to the Homelab room via `@agy` when a PR is opened,
 updated, escalated, or on worker errors. Tracks workflow progress with native GitHub
 issue states (`Draft` -> `Backlog` -> `Todo` -> `In progress` -> `In review` -> `Done`
-on merge) and cleans up worktrees once PRs or issues close.
+on merge), deterministically syncs the yellow `needs-manual-steps` label across open PRs
+from `stefancyliax` and `bot-stefancyliax` based on `## Manual Steps` and
+`## Operational Notes / Manual Steps`, and cleans up worktrees once PRs or issues close.
 """
 
 from __future__ import annotations
@@ -77,6 +79,42 @@ STATUS_TODO = "Todo"
 STATUS_IN_PROGRESS = "In progress"
 STATUS_IN_REVIEW = "In review"
 CHECK_RUN_NAME = "Review & Risk"
+MANUAL_STEPS_LABEL = "needs-manual-steps"
+MANUAL_STEPS_LABEL_COLOR = "fbca04"
+MANUAL_STEPS_LABEL_DESCRIPTION = "Pull request requires manual steps before or after merge"
+
+MANUAL_STEPS_HEADINGS = frozenset(
+    {
+        "manual steps",
+        "operational notes / manual steps",
+    }
+)
+NON_SUBSTANTIVE_MANUAL_STEP_RE = re.compile(
+    r"^(?:"
+    r"[-–—]+"
+    r"|none(?:\s+(?:required|needed|necessary|expected))?"
+    r"|nothing(?:\s+(?:required|needed|necessary|expected))?"
+    r"|n/?a|not\s+applicable"
+    r"|no\s+(?:manual\s+)?(?:steps?|actions?|intervention|work|changes|reboots?)"
+    r"(?:\s+or\s+(?:manual\s+)?(?:steps?|actions?|reboots?))?"
+    r"(?:\s+(?:are|is))?"
+    r"(?:\s+(?:required|needed|necessary|expected))?"
+    r"|no\s+operational\s+notes(?:\s*(?:/|or)\s*manual\s+steps)?"
+    r"(?:\s+(?:are|is))?"
+    r"(?:\s+(?:required|needed|necessary|expected))?"
+    r")$",
+    re.IGNORECASE,
+)
+TEMPLATE_INSTRUCTION_RE = re.compile(
+    r"^(?:"
+    r"include\s+only\s+when\s+needed\b.*"
+    r"|omit\s+(?:this\s+section\s+)?(?:if|when)\b.*"
+    r"|remove\s+(?:this\s+section\s+)?(?:if|when)\b.*"
+    r"|list\s+(?:any\s+)?manual\s+steps\b.*"
+    r"|separate\s+pre-merge\b.*"
+    r")$",
+    re.IGNORECASE,
+)
 
 QUOTA_ERROR_RE = re.compile(
     r"(?:\b429\b|quota|RESOURCE_EXHAUSTED|rate[\s_-]*limit|capacity|overloaded)",
@@ -161,6 +199,166 @@ def extract_number_from_api_url(url: str) -> int | None:
     if match:
         return int(match.group(1))
     return None
+
+
+def _normalize_heading_title(raw_title: str) -> str:
+    cleaned = raw_title.strip().rstrip("#").strip().rstrip(":").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*/\s*", " / ", cleaned)
+    return cleaned.lower()
+
+
+def _fence_marker(line: str) -> tuple[str, int] | None:
+    match = re.match(r"^\s*(`{3,}|~{3,})", line)
+    if not match:
+        return None
+    seq = match.group(1)
+    return seq[0], len(seq)
+
+
+def extract_manual_steps_sections(body: str | None) -> list[str]:
+    """Extract text under `## Manual Steps` and `## Operational Notes / Manual Steps`."""
+    if not body:
+        return []
+
+    sections: list[str] = []
+    current_lines: list[str] = []
+    active_level: int | None = None
+    fence_char: str | None = None
+    fence_len = 0
+
+    for line in body.splitlines():
+        fence = _fence_marker(line)
+        if fence is not None:
+            f_char, f_len = fence
+            if fence_char is None:
+                fence_char = f_char
+                fence_len = f_len
+            elif f_char == fence_char and f_len >= fence_len and re.fullmatch(
+                rf"\s*{re.escape(fence_char)}{{{fence_len},}}\s*", line
+            ):
+                fence_char = None
+                fence_len = 0
+            if active_level is not None:
+                current_lines.append(line)
+            continue
+
+        if fence_char is not None:
+            if active_level is not None:
+                current_lines.append(line)
+            continue
+
+        heading_match = re.match(r"^\s*(#{1,6})\s+(.+?)\s*$", line)
+        if heading_match:
+            level = len(heading_match.group(1))
+            norm_title = _normalize_heading_title(heading_match.group(2))
+            if active_level is not None and level <= active_level:
+                sections.append("\n".join(current_lines))
+                current_lines = []
+                active_level = None
+            if active_level is None:
+                if level in (2, 3) and norm_title in MANUAL_STEPS_HEADINGS:
+                    active_level = level
+                    current_lines = []
+            else:
+                current_lines.append(line)
+            continue
+
+        if active_level is not None:
+            current_lines.append(line)
+
+    if active_level is not None:
+        sections.append("\n".join(current_lines))
+
+    return sections
+
+
+def _strip_outer_wrappers(text: str) -> str:
+    value = text.strip()
+    pairs = (("*", "*"), ("_", "_"), ("`", "`"), ("(", ")"), ("[", "]"), ('"', '"'), ("'", "'"))
+    changed = True
+    while changed and len(value) >= 2:
+        changed = False
+        for left, right in pairs:
+            if value.startswith(left) and value.endswith(right):
+                value = value[len(left) : -len(right)].strip()
+                changed = True
+                break
+    return value
+
+
+def _section_has_substantive_manual_steps(section_text: str) -> bool:
+    without_comments = re.sub(r"<!--.*?-->", "", section_text, flags=re.DOTALL)
+    fence_char: str | None = None
+    fence_len = 0
+
+    for line in without_comments.splitlines():
+        fence = _fence_marker(line)
+        if fence is not None:
+            f_char, f_len = fence
+            if fence_char is None:
+                fence_char = f_char
+                fence_len = f_len
+            elif f_char == fence_char and f_len >= fence_len and re.fullmatch(
+                rf"\s*{re.escape(fence_char)}{{{fence_len},}}\s*", line
+            ):
+                fence_char = None
+                fence_len = 0
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if fence_char is not None:
+            return True
+
+        if re.fullmatch(r"(?:[-*_]\s*){3,}", stripped):
+            continue
+        if re.match(r"^#{1,6}\s+", stripped):
+            continue
+
+        cleaned = re.sub(r"^(?:>\s*)+", "", stripped)
+        cleaned = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", cleaned)
+        cleaned = re.sub(r"^\[[ xX]\]\s+", "", cleaned)
+        cleaned = cleaned.strip()
+        if not cleaned:
+            continue
+
+        if re.fullmatch(r"<[^>]+>", cleaned):
+            continue
+
+        normalized = re.sub(r"\s+", " ", _strip_outer_wrappers(cleaned)).strip(" .!:;").lower()
+        if not normalized:
+            continue
+        if NON_SUBSTANTIVE_MANUAL_STEP_RE.fullmatch(normalized):
+            continue
+        if TEMPLATE_INSTRUCTION_RE.fullmatch(normalized):
+            continue
+
+        return True
+
+    return False
+
+
+def pr_requires_manual_steps(body: str | None) -> bool:
+    """Return True when a PR body contains substantive entries under a manual-steps heading."""
+    for section in extract_manual_steps_sections(body):
+        if _section_has_substantive_manual_steps(section):
+            return True
+    return False
+
+
+def pr_has_label(pr_obj: dict[str, Any], label_name: str) -> bool:
+    target = label_name.lower()
+    for lbl in pr_obj.get("labels") or []:
+        if isinstance(lbl, dict):
+            name = str(lbl.get("name") or "").lower()
+        else:
+            name = str(lbl or "").lower()
+        if name == target:
+            return True
+    return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -688,6 +886,7 @@ class GitHubWorker:
         self.etags: dict[str, str] = {}
         self.git_lock = asyncio.Lock()
         self.stop_event = asyncio.Event()
+        self._manual_steps_label_ensured: bool = False
 
         self.app_auth = GitHubAppAuth(
             app_id=config.gh_app_id,
@@ -812,6 +1011,119 @@ class GitHubWorker:
                 )
         except Exception as exc:
             LOG.warning("set_pr_assignees(%s, %r) failed: %s", pr_number, assignees, exc)
+
+    async def ensure_manual_steps_label(self) -> bool:
+        """Ensure the yellow `needs-manual-steps` label exists in the repository."""
+        if self._manual_steps_label_ensured:
+            return True
+
+        encoded = urllib.parse.quote(MANUAL_STEPS_LABEL, safe="")
+        try:
+            resp = await self.gh_http.get(self._repo_path(f"/labels/{encoded}"))
+            if resp.status_code == 200:
+                self._manual_steps_label_ensured = True
+                return True
+            if resp.status_code != 404:
+                LOG.warning(
+                    "ensure_manual_steps_label GET returned %s: %s",
+                    resp.status_code,
+                    resp.text[:200],
+                )
+                return False
+
+            create_resp = await self.gh_http.post(
+                self._repo_path("/labels"),
+                json={
+                    "name": MANUAL_STEPS_LABEL,
+                    "color": MANUAL_STEPS_LABEL_COLOR,
+                    "description": MANUAL_STEPS_LABEL_DESCRIPTION,
+                },
+            )
+            if create_resp.status_code in (200, 201):
+                LOG.info(
+                    "Created label %r (#%s) in %s",
+                    MANUAL_STEPS_LABEL,
+                    MANUAL_STEPS_LABEL_COLOR,
+                    self.config.github_repo,
+                )
+                self._manual_steps_label_ensured = True
+                return True
+            if create_resp.status_code == 422 and "already_exists" in create_resp.text.lower():
+                self._manual_steps_label_ensured = True
+                return True
+            LOG.warning(
+                "ensure_manual_steps_label POST returned %s: %s",
+                create_resp.status_code,
+                create_resp.text[:200],
+            )
+            return False
+        except Exception as exc:
+            LOG.warning("ensure_manual_steps_label failed: %s", exc)
+            return False
+
+    async def add_pr_label(self, pr_number: int, label_name: str) -> bool:
+        try:
+            resp = await self.gh_http.post(
+                self._repo_path(f"/issues/{pr_number}/labels"),
+                json={"labels": [label_name]},
+            )
+            if resp.status_code < 400:
+                return True
+            LOG.warning(
+                "add_pr_label(%s, %r) returned %s: %s",
+                pr_number,
+                label_name,
+                resp.status_code,
+                resp.text[:200],
+            )
+            return False
+        except Exception as exc:
+            LOG.warning("add_pr_label(%s, %r) failed: %s", pr_number, label_name, exc)
+            return False
+
+    async def remove_pr_label(self, pr_number: int, label_name: str) -> bool:
+        encoded = urllib.parse.quote(label_name, safe="")
+        try:
+            resp = await self.gh_http.delete(
+                self._repo_path(f"/issues/{pr_number}/labels/{encoded}")
+            )
+            if resp.status_code in (200, 204, 404):
+                return True
+            LOG.warning(
+                "remove_pr_label(%s, %r) returned %s: %s",
+                pr_number,
+                label_name,
+                resp.status_code,
+                resp.text[:200],
+            )
+            return False
+        except Exception as exc:
+            LOG.warning("remove_pr_label(%s, %r) failed: %s", pr_number, label_name, exc)
+            return False
+
+    async def sync_pr_manual_steps_label(self, pr_obj: dict[str, Any]) -> bool:
+        """Deterministically add or remove `needs-manual-steps` on an open PR."""
+        pr_num = pr_obj.get("number")
+        if not pr_num:
+            return False
+
+        needs_label = pr_requires_manual_steps(str(pr_obj.get("body") or ""))
+        has_label = pr_has_label(pr_obj, MANUAL_STEPS_LABEL)
+        if needs_label == has_label:
+            return False
+
+        if needs_label:
+            if not await self.ensure_manual_steps_label():
+                return False
+            added = await self.add_pr_label(int(pr_num), MANUAL_STEPS_LABEL)
+            if added:
+                LOG.info("Added label %r to PR #%d", MANUAL_STEPS_LABEL, int(pr_num))
+            return added
+
+        removed = await self.remove_pr_label(int(pr_num), MANUAL_STEPS_LABEL)
+        if removed:
+            LOG.info("Removed label %r from PR #%d", MANUAL_STEPS_LABEL, int(pr_num))
+        return removed
 
     async def convert_pr_to_draft(self, node_id: str) -> None:
         """Convert an open PR to Draft via GitHub GraphQL API when manual pre-merge additions are missing."""
@@ -1764,6 +2076,7 @@ class GitHubWorker:
                     self.processing_prs.add(pr_num)
                     if issue_num is not None:
                         self.state.pr_to_issue[str(pr_num)] = issue_num
+                    await self.sync_pr_manual_steps_label(pr_obj)
 
                 if not check_report.passed and is_bot_pr:
                     target_num = tracked_pr_num or trigger.number
@@ -2544,7 +2857,7 @@ class GitHubWorker:
                 if enqueued:
                     pr_commented_in_this_poll.add(pr_num)
 
-        # 4. Poll open PRs (`pr.head.sha`, ETag-cached) for automatic Review & Risk on new commits
+        # 4. Poll open PRs (ETag-cached) for `needs-manual-steps` label sync and automatic Review & Risk on new commits
         open_prs = await self.gh_get(
             self._repo_path("/pulls"),
             params={"state": "open", "sort": "updated", "direction": "desc", "per_page": 50},
@@ -2555,6 +2868,7 @@ class GitHubWorker:
                 pr_author = str((pr.get("user") or {}).get("login") or "").lower()
                 if pr_author not in self.config.allowed_authors:
                     continue
+                await self.sync_pr_manual_steps_label(pr)
                 pr_num = int(pr["number"])
                 if pr_num in self.processing_prs or pr_num in pr_commented_in_this_poll:
                     continue
@@ -2622,6 +2936,8 @@ class GitHubWorker:
                 LOG.warning("Startup sync failed (%s); retrying in %.0fs", exc, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 60.0)
+
+        await self.ensure_manual_steps_label()
 
         backoff = 5.0
         while not self.stop_event.is_set():

@@ -82,6 +82,12 @@ Closes #<issue-number>
 *(Include only when needed. Separate pre-merge PR branch additions from post-merge host steps.)*
 ```
 
+Keep manual-step headings consistent so `agy-github-worker` syncs the yellow `needs-manual-steps` label deterministically:
+
+- Use the exact `## Manual Steps` heading when a PR requires pre-merge repo additions or post-merge runtime steps.
+- Omit `## Manual Steps` when no manual steps apply.
+- Clear or remove `## Manual Steps` once all manual steps are complete.
+
 Note: `worker.py` runs deterministic checks and the independent `Review & Risk` agent (`homelab-reviewer[bot]`) automatically after you push.
 
 ## Required Final Response Footer
