@@ -6,14 +6,15 @@ Manages two JSON files under STATE_DIR (default `/home/kay/.local/state/product-
   - `offers.json`: previously reported offers per product with their lowest reported price.
 
 Subcommands:
-  add      Add a tracked product (or update an existing entry for the same thread root).
-  update   Update an existing tracked product by `--id` or `--thread-root`.
-  pause    Pause tracking for a product.
-  resume   Resume tracking for a paused product.
-  remove   Remove a product from the watchlist (and its offer history unless `--keep-history`).
-  list     List tracked products.
-  show     Show a tracked product and its reported offer history.
-  status   Show summary statistics for the watchlist and offer history.
+  add           Add a tracked product (or update an existing entry for the same thread root).
+  update        Update an existing tracked product by `--id` or `--thread-root`.
+  record-offer  Record an observed offer in `offers.json` and update `baseline_price_eur`.
+  pause         Pause tracking for a product.
+  resume        Resume tracking for a paused product.
+  remove        Remove a product from the watchlist (and its offer history unless `--keep-history`).
+  list          List tracked products.
+  show          Show a tracked product and its reported offer history.
+  status        Show summary statistics for the watchlist and offer history.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ DEFAULT_MIN_DISCOUNT_PCT = 5.0
 PRICE_DROP_EPSILON = 0.005
 
 VALID_CONDITIONS = frozenset({"new", "used", "any"})
-VALID_TARGET_TYPES = frozenset({"fixed", "relative"})
+VALID_TARGET_TYPES = frozenset({"none", "fixed", "relative"})
 VALID_STATUSES = frozenset({"active", "paused"})
 
 CONDITION_ALIASES: dict[str, str] = {
@@ -58,6 +59,13 @@ CONDITION_ALIASES: dict[str, str] = {
 }
 
 TARGET_TYPE_ALIASES: dict[str, str] = {
+    "none": "none",
+    "lookup": "none",
+    "lookup-only": "none",
+    "once": "none",
+    "kein": "none",
+    "keine": "none",
+    "keins": "none",
     "fixed": "fixed",
     "limit": "fixed",
     "max": "fixed",
@@ -182,14 +190,16 @@ def normalize_condition(raw: str | None, *, default: str = "new") -> str:
     return normalized
 
 
-def normalize_target_type(raw: str | None) -> str:
+def normalize_target_type(raw: str | None, *, default: str | None = None) -> str:
     if raw is None or not str(raw).strip():
-        raise ValueError("target_type is required (fixed or relative)")
+        if default is not None:
+            return default
+        raise ValueError("target_type is required (none, fixed, or relative)")
     key = str(raw).strip().lower()
     normalized = TARGET_TYPE_ALIASES.get(key)
     if normalized is None:
         raise ValueError(
-            f"Unsupported target type {raw!r}; expected 'fixed' or 'relative'"
+            f"Unsupported target type {raw!r}; expected 'none', 'fixed', or 'relative'"
         )
     return normalized
 
@@ -304,13 +314,48 @@ def condition_matches(required: str, offer_condition: str | None) -> bool:
     return actual == req
 
 
+def parse_optional_shipping_eur(raw: Any) -> float | None:
+    if raw is None or str(raw).strip() == "":
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid shipping cost: {raw!r}")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    else:
+        cleaned = re.sub(r"(?i)\b(?:eur|euro|€)\b", "", str(raw)).replace("€", "").strip()
+        cleaned = cleaned.replace(",", ".")
+        val = float(cleaned)
+    if not math.isfinite(val) or val < 0:
+        raise ValueError(f"Shipping cost must be >= 0, got {raw!r}")
+    return round(val, 2)
+
+
+def parse_optional_min_discount_pct(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str) and raw.strip().lower() in {"", "none", "null", "clear"}:
+        return None
+    return parse_min_discount_pct(raw)
+
+
+def parse_optional_baseline_price_eur(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str) and raw.strip().lower() in {"", "none", "null", "clear"}:
+        return None
+    return parse_price_eur(raw)
+
+
 def evaluate_offer_price(
     item: dict[str, Any],
     price_eur: float,
     market_price_eur: float | None = None,
 ) -> tuple[bool, float | None, str]:
     """Check whether an item price (excl. shipping) meets the product's price rule."""
-    target_type = normalize_target_type(item.get("target_type"))
+    target_type = normalize_target_type(item.get("target_type"), default="none")
+    if target_type == "none":
+        return False, None, "no_target"
+
     if target_type == "fixed":
         max_price_raw = item.get("max_price_eur")
         if max_price_raw is None:
@@ -321,12 +366,37 @@ def evaluate_offer_price(
             return True, savings_pct, "at_or_below_limit"
         return False, None, "above_limit"
 
-    # Relative ("billiger") target: compare against current market price.
+    # Relative ("billiger") target:
+    # 1. If baseline_price_eur is set and no explicit min_discount_pct is configured,
+    #    match any offer strictly cheaper than baseline_price_eur (excl. shipping).
+    # 2. If baseline_price_eur is set and an explicit min_discount_pct is configured
+    #    (e.g. "10% billiger"), require at least that percentage below baseline_price_eur.
+    # 3. If no baseline_price_eur is anchored, fall back to market_price_eur with
+    #    min_discount_pct (default 5%).
+    baseline_raw = item.get("baseline_price_eur")
+    explicit_discount_raw = item.get("min_discount_pct")
+    explicit_discount = (
+        parse_min_discount_pct(explicit_discount_raw)
+        if explicit_discount_raw is not None and str(explicit_discount_raw).strip() != ""
+        else None
+    )
+
+    if baseline_raw is not None and str(baseline_raw).strip() != "":
+        baseline = parse_price_eur(baseline_raw)
+        savings_pct = round(((baseline - price_eur) / baseline) * 100.0, 2)
+        if explicit_discount is None:
+            if price_eur < baseline - PRICE_DROP_EPSILON:
+                return True, savings_pct, "below_baseline"
+            return False, savings_pct, "not_below_baseline"
+        if savings_pct + 1e-9 >= explicit_discount:
+            return True, savings_pct, "below_baseline_discount"
+        return False, savings_pct, "discount_too_small"
+
     if market_price_eur is None:
         return False, None, "missing_market_price"
     market = parse_price_eur(market_price_eur)
-    min_discount = parse_min_discount_pct(
-        item.get("min_discount_pct"), default=DEFAULT_MIN_DISCOUNT_PCT
+    min_discount = (
+        explicit_discount if explicit_discount is not None else DEFAULT_MIN_DISCOUNT_PCT
     )
     discount_pct = round(((market - price_eur) / market) * 100.0, 2)
     if discount_pct + 1e-9 >= min_discount:
@@ -480,6 +550,8 @@ def record_reported_offers(
             existing["merchant"] = offer.get("merchant", existing.get("merchant", ""))
             existing["title"] = offer.get("title", existing.get("title", ""))
             existing["condition"] = offer.get("condition", existing.get("condition", "new"))
+            if "shipping_eur" in offer:
+                existing["shipping_eur"] = offer.get("shipping_eur")
         else:
             offers_map[key] = {
                 "offer_key": key,
@@ -487,11 +559,45 @@ def record_reported_offers(
                 "merchant": offer.get("merchant", ""),
                 "title": offer.get("title", ""),
                 "condition": offer.get("condition", "new"),
+                "shipping_eur": offer.get("shipping_eur"),
                 "lowest_reported_price_eur": price,
                 "first_reported_at": ts,
                 "last_reported_at": ts,
                 "report_count": 1,
             }
+
+
+def build_offer_record(
+    *,
+    url: str,
+    price: Any,
+    merchant: str | None = None,
+    title: str | None = None,
+    condition: str | None = None,
+    shipping: Any = None,
+    notes: str | None = None,
+    default_title: str = "Offer",
+    default_condition: str = "new",
+) -> dict[str, Any]:
+    """Validate and normalize an observed offer for storage in `offers.json`."""
+    raw_url = str(url or "").strip()
+    offer_key = canonicalize_offer_key(raw_url)
+    price_eur = parse_price_eur(price)
+    shipping_eur = parse_optional_shipping_eur(shipping)
+    fallback_cond = default_condition if default_condition in {"new", "used"} else "new"
+    offer_condition = normalize_condition(condition, default=fallback_cond)
+    if offer_condition == "any":
+        offer_condition = fallback_cond
+    return {
+        "offer_key": offer_key,
+        "url": raw_url,
+        "merchant": str(merchant or "Unknown").strip() or "Unknown",
+        "title": str(title or default_title).strip() or default_title,
+        "condition": offer_condition,
+        "price_eur": price_eur,
+        "shipping_eur": shipping_eur,
+        "notes": str(notes or "").strip(),
+    }
 
 
 def next_item_id(items: list[dict[str, Any]]) -> str:
@@ -550,17 +656,73 @@ def cmd_add(args: argparse.Namespace) -> int:
         raise ValueError("Product name cannot be empty")
     query = (args.query or name).strip()
     condition = normalize_condition(args.condition, default="new")
-    target_type = normalize_target_type(args.target_type)
+    min_discount_pct = parse_optional_min_discount_pct(args.min_discount)
+
+    if args.target_type is not None:
+        target_type = normalize_target_type(args.target_type)
+    elif args.max_price is not None:
+        target_type = "fixed"
+    elif min_discount_pct is not None:
+        target_type = "relative"
+    else:
+        target_type = "none"
+
     max_price_eur: float | None = None
-    min_discount_pct = parse_min_discount_pct(
-        args.min_discount, default=DEFAULT_MIN_DISCOUNT_PCT
-    )
     if target_type == "fixed":
         if args.max_price is None:
             raise ValueError("--max-price is required when --target-type is fixed")
+        if min_discount_pct is not None:
+            raise ValueError("--min-discount cannot be set when --target-type is fixed")
         max_price_eur = parse_price_eur(args.max_price)
-    elif args.max_price is not None:
-        raise ValueError("--max-price cannot be set when --target-type is relative")
+    elif target_type == "relative":
+        if args.max_price is not None:
+            raise ValueError("--max-price cannot be set when --target-type is relative")
+    else:
+        if args.max_price is not None:
+            raise ValueError("--max-price cannot be set when --target-type is none")
+        if min_discount_pct is not None:
+            raise ValueError("--min-discount cannot be set when --target-type is none")
+
+    if args.status is not None:
+        status = args.status.strip().lower()
+        if status not in VALID_STATUSES:
+            raise ValueError(f"Unsupported status {args.status!r}; expected active or paused")
+    else:
+        status = "paused" if target_type == "none" else "active"
+
+    if target_type == "none" and status == "active":
+        raise ValueError(
+            "Cannot activate scheduled checks without a price target "
+            "(set --target-type fixed --max-price <EUR> or --target-type relative)"
+        )
+
+    initial_offer: dict[str, Any] | None = None
+    if args.offer_url is not None or args.offer_price is not None:
+        if not args.offer_url:
+            raise ValueError(
+                "--offer-url is required when --offer-price is set "
+                "(use --baseline-price if no offer URL is available)"
+            )
+        if args.offer_price is None:
+            raise ValueError("--offer-price is required when --offer-url is set")
+        initial_offer = build_offer_record(
+            url=args.offer_url,
+            price=args.offer_price,
+            merchant=args.offer_merchant,
+            title=args.offer_title,
+            condition=args.offer_condition,
+            shipping=args.offer_shipping,
+            notes=args.offer_notes,
+            default_title=name,
+            default_condition=condition,
+        )
+
+    if args.baseline_price is not None:
+        baseline_price_eur = parse_optional_baseline_price_eur(args.baseline_price)
+    elif initial_offer is not None:
+        baseline_price_eur = initial_offer["price_eur"]
+    else:
+        baseline_price_eur = None
 
     room_id = _env_room_id(args.room_id)
     thread_root = _env_thread_root(args.thread_root, required=True)
@@ -575,12 +737,23 @@ def cmd_add(args: argparse.Namespace) -> int:
         existing["target_type"] = target_type
         existing["max_price_eur"] = max_price_eur
         existing["min_discount_pct"] = min_discount_pct
+        if args.baseline_price is not None or initial_offer is not None:
+            existing["baseline_price_eur"] = baseline_price_eur
+        elif "baseline_price_eur" not in existing:
+            existing["baseline_price_eur"] = None
         existing["notes"] = (args.notes or "").strip()
         existing["room_id"] = room_id
-        existing["status"] = "active"
+        existing["status"] = status
         existing["updated_at"] = now
         save_watchlist(state_dir, doc)
-        print(json.dumps({"status": "updated", "item": existing}, indent=2, ensure_ascii=False))
+        if initial_offer is not None:
+            history = load_offer_history(state_dir)
+            record_reported_offers(history, str(existing["id"]), [initial_offer], now_iso=now)
+            save_offer_history(state_dir, history)
+        out: dict[str, Any] = {"status": "updated", "item": existing}
+        if initial_offer is not None:
+            out["recorded_offer"] = initial_offer
+        print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
 
     entry = {
@@ -591,10 +764,11 @@ def cmd_add(args: argparse.Namespace) -> int:
         "target_type": target_type,
         "max_price_eur": max_price_eur,
         "min_discount_pct": min_discount_pct,
+        "baseline_price_eur": baseline_price_eur,
         "notes": (args.notes or "").strip(),
         "room_id": room_id,
         "thread_root": thread_root,
-        "status": "active",
+        "status": status,
         "created_at": now,
         "updated_at": now,
         "last_checked_at": None,
@@ -602,7 +776,14 @@ def cmd_add(args: argparse.Namespace) -> int:
     }
     items.append(entry)
     save_watchlist(state_dir, doc)
-    print(json.dumps({"status": "added", "item": entry}, indent=2, ensure_ascii=False))
+    if initial_offer is not None:
+        history = load_offer_history(state_dir)
+        record_reported_offers(history, str(entry["id"]), [initial_offer], now_iso=now)
+        save_offer_history(state_dir, history)
+    out = {"status": "added", "item": entry}
+    if initial_offer is not None:
+        out["recorded_offer"] = initial_offer
+    print(json.dumps(out, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -619,6 +800,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     state_dir = get_state_dir(args.state_dir)
     doc = load_watchlist(state_dir)
     item = _locate_target(doc, args)
+    prev_target_type = normalize_target_type(item.get("target_type"), default="none")
 
     if args.name is not None:
         name = args.name.strip()
@@ -641,19 +823,44 @@ def cmd_update(args: argparse.Namespace) -> int:
         if args.target_type is None:
             item["target_type"] = "fixed"
     if args.min_discount is not None:
-        item["min_discount_pct"] = parse_min_discount_pct(args.min_discount)
+        parsed_discount = parse_optional_min_discount_pct(args.min_discount)
+        item["min_discount_pct"] = parsed_discount
+        if parsed_discount is not None and args.target_type is None and item.get("target_type") != "relative":
+            item["target_type"] = "relative"
+    elif args.target_type is not None and item["target_type"] == "relative":
+        item["min_discount_pct"] = None
+    if args.baseline_price is not None:
+        item["baseline_price_eur"] = parse_optional_baseline_price_eur(args.baseline_price)
     if args.notes is not None:
         item["notes"] = args.notes.strip()
+
+    target_type = normalize_target_type(item.get("target_type"), default="none")
+    item["target_type"] = target_type
+    if target_type == "none":
+        item["max_price_eur"] = None
+        item["min_discount_pct"] = None
+    elif target_type == "relative":
+        item["max_price_eur"] = None
+    else:
+        item["min_discount_pct"] = None
+        if item.get("max_price_eur") is None:
+            raise ValueError("Fixed target requires --max-price")
+
     if args.status is not None:
         status = args.status.strip().lower()
         if status not in VALID_STATUSES:
             raise ValueError(f"Unsupported status {args.status!r}; expected active or paused")
         item["status"] = status
+    elif target_type == "none":
+        item["status"] = "paused"
+    elif prev_target_type == "none" and target_type in {"fixed", "relative"}:
+        item["status"] = "active"
 
-    if item["target_type"] == "relative":
-        item["max_price_eur"] = None
-    elif item.get("max_price_eur") is None:
-        raise ValueError("Fixed target requires --max-price")
+    if target_type == "none" and item.get("status") == "active":
+        raise ValueError(
+            "Cannot activate scheduled checks without a price target "
+            "(set --target-type fixed --max-price <EUR> or --target-type relative)"
+        )
 
     item["updated_at"] = utc_now_iso()
     save_watchlist(state_dir, doc)
@@ -661,10 +868,56 @@ def cmd_update(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_record_offer(args: argparse.Namespace) -> int:
+    state_dir = get_state_dir(args.state_dir)
+    doc = load_watchlist(state_dir)
+    item = _locate_target(doc, args)
+    now = utc_now_iso()
+
+    offer = build_offer_record(
+        url=args.url,
+        price=args.price,
+        merchant=args.merchant,
+        title=args.title,
+        condition=args.condition,
+        shipping=args.shipping,
+        notes=args.notes,
+        default_title=str(item.get("name") or "Offer"),
+        default_condition=str(item.get("condition") or "new"),
+    )
+
+    history = load_offer_history(state_dir)
+    record_reported_offers(history, str(item["id"]), [offer], now_iso=now)
+    save_offer_history(state_dir, history)
+
+    if not args.no_baseline:
+        prev_baseline = item.get("baseline_price_eur")
+        if args.replace_baseline or prev_baseline is None:
+            item["baseline_price_eur"] = offer["price_eur"]
+        else:
+            item["baseline_price_eur"] = round(min(float(prev_baseline), offer["price_eur"]), 2)
+        item["updated_at"] = now
+        save_watchlist(state_dir, doc)
+
+    print(
+        json.dumps(
+            {"status": "recorded", "item": item, "offer": offer},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_set_status(args: argparse.Namespace, new_status: str) -> int:
     state_dir = get_state_dir(args.state_dir)
     doc = load_watchlist(state_dir)
     item = _locate_target(doc, args)
+    if new_status == "active" and normalize_target_type(item.get("target_type"), default="none") == "none":
+        raise ValueError(
+            "Cannot resume scheduled checks without a price target; "
+            "run 'update' with --max-price or --target-type relative first"
+        )
     item["status"] = new_status
     item["updated_at"] = utc_now_iso()
     save_watchlist(state_dir, doc)
@@ -767,20 +1020,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_add.add_argument(
         "--target-type",
-        required=True,
-        help="Target type: fixed (price limit) or relative ('billiger' vs market price)",
+        default=None,
+        help="Target type: none (lookup only, paused), fixed (price limit), or relative ('billiger')",
     )
     p_add.add_argument(
         "--max-price",
         default=None,
-        help="Maximum item price in EUR excluding shipping (required for fixed target)",
+        help="Maximum item price in EUR excluding shipping (implies fixed target)",
     )
     p_add.add_argument(
         "--min-discount",
         default=None,
-        help=f"Minimum discount %% below market price for relative targets (default: {DEFAULT_MIN_DISCOUNT_PCT})",
+        help="Optional explicit discount %% for relative targets (omit for strict below-baseline)",
     )
+    p_add.add_argument(
+        "--baseline-price",
+        default=None,
+        help="Optional cheapest known item price in EUR excluding shipping",
+    )
+    p_add.add_argument(
+        "--offer-price",
+        default=None,
+        help="Item price in EUR excluding shipping for an initially found offer to record",
+    )
+    p_add.add_argument(
+        "--offer-url",
+        default=None,
+        help="URL of an initially found offer to record in offers.json",
+    )
+    p_add.add_argument("--offer-merchant", default=None, help="Shop or platform name of the initial offer")
+    p_add.add_argument("--offer-title", default=None, help="Listing title of the initial offer")
+    p_add.add_argument("--offer-condition", default=None, help="Condition of the initial offer (new or used)")
+    p_add.add_argument("--offer-shipping", default=None, help="Optional shipping cost in EUR for the initial offer")
+    p_add.add_argument("--offer-notes", default="", help="Optional note for the initial offer")
     p_add.add_argument("--notes", default="", help="Optional extra constraints or variant details")
+    p_add.add_argument(
+        "--status",
+        default=None,
+        help="Optional status override: active or paused (defaults to paused for target-type none, active otherwise)",
+    )
     p_add.add_argument("--room-id", default=None, help="Matrix room ID (defaults to MATRIX_ROOM_ID)")
     p_add.add_argument(
         "--thread-root",
@@ -799,12 +1077,50 @@ def build_parser() -> argparse.ArgumentParser:
     p_upd.add_argument("--name", default=None, help="New product name")
     p_upd.add_argument("--query", default=None, help="New search query")
     p_upd.add_argument("--condition", default=None, help="New condition: new, used, or any")
-    p_upd.add_argument("--target-type", default=None, help="New target type: fixed or relative")
+    p_upd.add_argument("--target-type", default=None, help="New target type: none, fixed, or relative")
     p_upd.add_argument("--max-price", default=None, help="New max price in EUR excl. shipping")
-    p_upd.add_argument("--min-discount", default=None, help="New min discount %% for relative target")
+    p_upd.add_argument(
+        "--min-discount",
+        default=None,
+        help="New explicit min discount %% for relative target (or 'none' to clear)",
+    )
+    p_upd.add_argument(
+        "--baseline-price",
+        default=None,
+        help="New baseline item price in EUR excl. shipping (or 'none' to clear)",
+    )
     p_upd.add_argument("--notes", default=None, help="New notes")
     p_upd.add_argument("--status", default=None, help="New status: active or paused")
     p_upd.set_defaults(func=cmd_update)
+
+    p_rec = sub.add_parser(
+        "record-offer",
+        help="Record an observed offer in offers.json and anchor baseline_price_eur",
+    )
+    p_rec.add_argument("--id", default=None, help="Product ID (e.g. deal-1)")
+    p_rec.add_argument(
+        "--thread-root",
+        default=None,
+        help="Matrix thread root event ID (defaults to MATRIX_THREAD_ROOT or MATRIX_EVENT_ID)",
+    )
+    p_rec.add_argument("--price", required=True, help="Item price in EUR excluding shipping")
+    p_rec.add_argument("--url", required=True, help="Offer URL")
+    p_rec.add_argument("--merchant", default="Unknown", help="Shop or platform name")
+    p_rec.add_argument("--title", default=None, help="Listing title")
+    p_rec.add_argument("--condition", default=None, help="Offer condition: new or used")
+    p_rec.add_argument("--shipping", default=None, help="Optional shipping cost in EUR")
+    p_rec.add_argument("--notes", default="", help="Optional offer note")
+    p_rec.add_argument(
+        "--no-baseline",
+        action="store_true",
+        help="Record in offers.json without updating baseline_price_eur",
+    )
+    p_rec.add_argument(
+        "--replace-baseline",
+        action="store_true",
+        help="Overwrite baseline_price_eur even if higher than existing baseline",
+    )
+    p_rec.set_defaults(func=cmd_record_offer)
 
     p_pause = sub.add_parser("pause", help="Pause tracking for a product")
     p_pause.add_argument("--id", default=None, help="Product ID (e.g. deal-1)")

@@ -161,14 +161,14 @@ let
       addDirs = [ "/home/kay/.local/state/product-deal-finder" ];
       readOnlyDirs = [ "/home/kay/workspace/homelab" ];
       model = "gemini-helium-medium";
-      timeout = "5m";
+      timeout = "10m";
       skill = "product-deal-finder";
       prompt = ''
         Use the `product-deal-finder` skill in `/home/kay/workspace/homelab`.
         Stay strictly read-only on `/home/kay/workspace/homelab`. Manage tracked products only through the `product-deal-finder` CLI under `/home/kay/.local/state/product-deal-finder`.
         The bridge passes `MATRIX_ROOM_ID`, `MATRIX_THREAD_ROOT`, and `MATRIX_EVENT_ID` in the environment. The `product-deal-finder` CLI reads these variables automatically.
-        For a new product post, parse the product name, condition (`new` or `used`; default to `new` if omitted), and price target (fixed limit in EUR excluding shipping, or relative `"billiger"` starting at `5%` below current market price), then store it with `product-deal-finder add`.
-        For replies in an existing product thread, inspect the item with `product-deal-finder show` and pause, resume, update, or remove it as requested.
+        For a new product post, parse the product name, condition (`new`, `used`, or `any`; default to `new`), and any optional price target. Search Germany (`.de`) and Europe (`EUR`) sources immediately for the cheapest verified offer (item price excluding shipping, skipping CAPTCHA-gated sites, using `Agent Browser` through `Executor` when needed). Save the product and initial offer with `product-deal-finder add`: store it `paused` (`--target-type none`) when no price target is given, or `active` right away when the user includes a fixed limit or `"billiger"`.
+        For replies in an existing product thread, inspect the item with `product-deal-finder show`. Activate scheduled checks when the user asks for a price limit or `"billiger"`, or pause, resume, update, or remove the item as requested.
         Reply concisely in the user's language (German or English), following pragmatic ASD-STE100 rules for English and short active sentences for German. Format replies with simple Markdown for Matrix and do not emit `file://` or `conversation://` links.
       '';
       attachmentPrompt = ''

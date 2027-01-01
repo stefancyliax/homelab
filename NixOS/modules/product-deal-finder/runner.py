@@ -40,6 +40,7 @@ from watchlist import (  # noqa: E402
     filter_and_deduplicate_offers,
     load_offer_history,
     load_watchlist,
+    normalize_target_type,
     parse_price_eur,
     record_reported_offers,
     save_offer_history,
@@ -185,18 +186,48 @@ def parse_deal_search_response(response_text: str) -> dict[str, Any]:
 
 
 def build_item_check_prompt(item: dict[str, Any], local_date: str) -> str:
-    target_type = str(item.get("target_type", "fixed"))
+    target_type = normalize_target_type(item.get("target_type"), default="none")
     condition = str(item.get("condition", "new"))
+    baseline_raw = item.get("baseline_price_eur")
+    baseline = parse_price_eur(baseline_raw) if baseline_raw is not None else None
+    explicit_discount = item.get("min_discount_pct")
+
     if target_type == "fixed":
         target_line = (
             f"Fixed price limit: at or below {float(item['max_price_eur']):.2f} EUR "
             "(item price excluding shipping)."
         )
+        market_rule = (
+            "- Optionally record `market_price_eur` (excluding shipping) if standard reference prices are clear."
+        )
+    elif baseline is not None and explicit_discount is None:
+        target_line = (
+            f"Relative goal ('billiger'): strictly cheaper than {baseline:.2f} EUR "
+            "(item price excluding shipping; previous cheapest baseline price)."
+        )
+        market_rule = (
+            "- `market_price_eur` is optional here because this item compares directly against the baseline price."
+        )
+    elif baseline is not None and explicit_discount is not None:
+        min_disc = float(explicit_discount)
+        threshold = round(baseline * (1.0 - min_disc / 100.0), 2)
+        target_line = (
+            f"Relative goal ('billiger'): at least {min_disc:g}% below baseline {baseline:.2f} EUR "
+            f"(at or below {threshold:.2f} EUR, item price excluding shipping)."
+        )
+        market_rule = (
+            "- `market_price_eur` is optional here because this item compares directly against the baseline price."
+        )
     else:
-        min_disc = float(item.get("min_discount_pct", DEFAULT_MIN_DISCOUNT_PCT))
+        min_disc = float(
+            explicit_discount if explicit_discount is not None else DEFAULT_MIN_DISCOUNT_PCT
+        )
         target_line = (
             f"Relative goal ('billiger'): at least {min_disc:g}% below the current market price "
             "(item price excluding shipping)."
+        )
+        market_rule = (
+            "- Determine a realistic `market_price_eur` (excluding shipping) from standard German/EU listings."
         )
 
     used_hint = (
@@ -225,7 +256,7 @@ def build_item_check_prompt(item: dict[str, Any], local_date: str) -> str:
         "- Use web search first. Use `Agent Browser` via `Executor` (`agent-browser` app) when a site needs browser rendering.\n"
         "- Never solve or bypass CAPTCHAs or anti-bot walls. Skip CAPTCHA-gated sites and list them in `skipped_captcha_sources`.\n"
         "- Extract item prices strictly excluding shipping in EUR. Record shipping separately in `shipping_eur` if known.\n"
-        "- For relative ('billiger') items, determine a realistic `market_price_eur` (excluding shipping) from standard German/EU listings.\n"
+        f"{market_rule}\n"
         "- Stay strictly read-only on `/home/kay/workspace/homelab` and do not modify watchlist state files during this search.\n"
         "\n"
         "Return ONLY a valid JSON object matching this exact schema (no extra prose):\n"
@@ -339,13 +370,30 @@ def format_deal_notification(
     noun = "deal" if count == 1 else "deals"
     lines: list[str] = [f"🏷️ **Found {count} matching {noun} for {item['name']}** (`{item['id']}`)"]
 
+    baseline_raw = item.get("baseline_price_eur")
+    baseline = parse_price_eur(baseline_raw) if baseline_raw is not None else None
+    explicit_discount = item.get("min_discount_pct")
+
     if item.get("target_type") == "fixed":
         lines.append(
             f"- **Target:** <= {format_eur(float(item['max_price_eur']))} excl. shipping "
             f"(condition: `{item.get('condition', 'new')}`)"
         )
+    elif baseline is not None and explicit_discount is None:
+        lines.append(
+            f"- **Target:** < {format_eur(baseline)} excl. shipping "
+            f"(baseline, condition: `{item.get('condition', 'new')}`)"
+        )
+    elif baseline is not None and explicit_discount is not None:
+        min_disc = float(explicit_discount)
+        lines.append(
+            f"- **Target:** >= {min_disc:g}% below baseline {format_eur(baseline)} excl. shipping "
+            f"(condition: `{item.get('condition', 'new')}`)"
+        )
     else:
-        min_disc = float(item.get("min_discount_pct", DEFAULT_MIN_DISCOUNT_PCT))
+        min_disc = float(
+            explicit_discount if explicit_discount is not None else DEFAULT_MIN_DISCOUNT_PCT
+        )
         market_text = f"market {format_eur(market_price_eur)}" if market_price_eur else "market price"
         if market_price_source:
             market_text = f"{market_text} ({market_price_source})"
@@ -361,7 +409,8 @@ def format_deal_notification(
         if offer.get("dedup_status") == "price_drop" and offer.get("previous_price_eur") is not None:
             badges.append(f"price drop from {format_eur(float(offer['previous_price_eur']))}")
         if item.get("target_type") == "relative" and offer.get("discount_pct") is not None:
-            badges.append(f"-{float(offer['discount_pct']):.1f}% vs market")
+            ref_label = "baseline" if baseline is not None else "market"
+            badges.append(f"-{float(offer['discount_pct']):.1f}% vs {ref_label}")
         if offer.get("shipping_eur") is not None:
             ship = float(offer["shipping_eur"])
             badges.append("free shipping" if ship == 0 else f"+ {format_eur(ship)} shipping")
@@ -488,6 +537,16 @@ def check_item(
 
     event_id = matrix_sender(config, room_id, thread_root, plain_body, html_body)
     record_reported_offers(history_doc, str(item["id"]), accepted, now_iso=now_iso)
+    if (
+        normalize_target_type(item.get("target_type"), default="none") == "relative"
+        and item.get("baseline_price_eur") is not None
+        and item.get("min_discount_pct") is None
+    ):
+        lowest_accepted = min(float(offer["price_eur"]) for offer in accepted)
+        item["baseline_price_eur"] = round(
+            min(float(item["baseline_price_eur"]), lowest_accepted), 2
+        )
+        item["updated_at"] = now_iso
     LOG.info(
         "Product %s (%s): posted %d offer(s) to thread %s (event=%s)",
         item["id"],
@@ -515,7 +574,10 @@ def run_all_checks(
     watchlist_doc = load_watchlist(config.state_dir)
     history_doc = load_offer_history(config.state_dir)
     active_items = [
-        item for item in watchlist_doc.get("items", []) if item.get("status") == "active"
+        item
+        for item in watchlist_doc.get("items", [])
+        if item.get("status") == "active"
+        and normalize_target_type(item.get("target_type"), default="none") != "none"
     ]
 
     if not active_items:
