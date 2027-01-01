@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 WORKER_DIR = Path(__file__).resolve().parent
 if str(WORKER_DIR) not in sys.path:
@@ -62,7 +62,13 @@ _ensure_optional_deps()
 import worker  # noqa: E402
 
 
-def _make_config(tmp_path: Path) -> worker.Config:
+def _make_config(
+    tmp_path: Path,
+    *,
+    max_fix_loops: int = 3,
+    gh_app_id: str | None = None,
+    gh_app_key: Path | None = None,
+) -> worker.Config:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir(exist_ok=True)
     state_dir = tmp_path / "state"
@@ -76,7 +82,11 @@ def _make_config(tmp_path: Path) -> worker.Config:
         worktrees_dir=state_dir / "worktrees",
         poll_interval=60.0,
         agy_bin="/run/current-system/sw/bin/agy",
-        agy_model="gemini-4-neon-high",
+        agy_spec_model="gemini-4-neon-high",
+        agy_impl_model="gemini-4-neon-high",
+        agy_review_model="claude-opus-5-5-high",
+        agy_review_fallback_model="gemini-4-neon-xhigh",
+        max_fix_loops=max_fix_loops,
         agy_timeout="20m",
         subprocess_timeout=1320.0,
         agy_project=None,
@@ -84,6 +94,24 @@ def _make_config(tmp_path: Path) -> worker.Config:
         matrix_access_token="syt_test",
         matrix_room_id="!room:matrix.home.stefancyliax.de",
         bwrap_bin="/usr/bin/bwrap",
+        gh_app_id=gh_app_id,
+        gh_app_private_key_file=gh_app_key,
+    )
+
+
+def _review_response(
+    verdict: str = "APPROVE",
+    risk: str = "3/10 — Isolated agent-node module change",
+    summary: str = "All checks passed and conventions match.",
+    summary_de: str = "Review bestanden ohne Blocker.",
+    body: str = "### Summary\nLooks good.",
+) -> str:
+    return (
+        f"<<<VERDICT>>>\n{verdict}\n<<<END_VERDICT>>>\n\n"
+        f"<<<RISK>>>\n{risk}\n<<<END_RISK>>>\n\n"
+        f"<<<CHECK_SUMMARY>>>\n{summary}\n<<<END_CHECK_SUMMARY>>>\n\n"
+        f"<<<SUMMARY_DE>>>\n{summary_de}\n<<<END_SUMMARY_DE>>>\n\n"
+        f"<<<REVIEW_BODY>>>\n{body}\n<<<END_REVIEW_BODY>>>"
     )
 
 
@@ -98,6 +126,26 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(worker.is_entropy_zero(None))
         self.assertFalse(worker.is_entropy_zero(""))
 
+    def test_is_quota_or_capacity_error(self) -> None:
+        self.assertTrue(worker.is_quota_or_capacity_error("HTTP 429 Too Many Requests"))
+        self.assertTrue(worker.is_quota_or_capacity_error("Error: RESOURCE_EXHAUSTED"))
+        self.assertTrue(worker.is_quota_or_capacity_error("Claude quota exceeded"))
+        self.assertTrue(worker.is_quota_or_capacity_error("Hit rate limit on upstream"))
+        self.assertTrue(worker.is_quota_or_capacity_error("Insufficient capacity available"))
+        self.assertTrue(worker.is_quota_or_capacity_error("Server overloaded, try later"))
+        self.assertFalse(worker.is_quota_or_capacity_error("SyntaxError: invalid syntax"))
+        self.assertFalse(worker.is_quota_or_capacity_error("git push failed (128)"))
+
+    def test_parse_review_output(self) -> None:
+        out = worker.parse_review_output(
+            _review_response(verdict="REQUEST_CHANGES", risk="6/10 — Missing docs"),
+            model_used="claude-opus-5-5-high",
+        )
+        self.assertEqual(out.verdict, "REQUEST_CHANGES")
+        self.assertEqual(out.risk, "6/10 — Missing docs")
+        self.assertEqual(out.model_used, "claude-opus-5-5-high")
+        self.assertFalse(out.used_fallback)
+
     def test_get_issue_status_name(self) -> None:
         self.assertEqual(
             worker.get_issue_status_name({"status": {"id": 2, "name": "Backlog"}}),
@@ -107,17 +155,22 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(worker.get_issue_status_name({"status": None}))
         self.assertIsNone(worker.get_issue_status_name(None))
 
-    def test_build_agy_command_readonly_uses_bwrap(self) -> None:
+    def test_build_agy_command_per_role_model_and_bwrap(self) -> None:
         with TemporaryDirectory() as tmp:
             cfg = _make_config(Path(tmp))
             gw = worker.GitHubWorker(cfg)
 
-            rw_cmd = gw.build_agy_command(cfg.repo_dir, "hello", None)
+            rw_cmd = gw.build_agy_command(cfg.repo_dir, "hello", None, model=cfg.agy_impl_model)
             self.assertEqual(rw_cmd[0], cfg.agy_bin)
+            self.assertIn("gemini-4-neon-high", rw_cmd)
             self.assertNotIn("/usr/bin/bwrap", rw_cmd)
 
             ro_cmd = gw.build_agy_command(
-                cfg.repo_dir, "hello", "conv-1", read_only_dirs=(cfg.repo_dir,)
+                cfg.repo_dir,
+                "audit",
+                None,
+                model=cfg.agy_review_model,
+                read_only_dirs=(cfg.repo_dir,),
             )
             self.assertEqual(
                 ro_cmd[:9],
@@ -133,8 +186,235 @@ class HelperTests(unittest.TestCase):
                     str(cfg.repo_dir),
                 ],
             )
-            self.assertIn("--conversation", ro_cmd)
-            self.assertIn("conv-1", ro_cmd)
+            self.assertIn("claude-opus-5-5-high", ro_cmd)
+            self.assertNotIn("--conversation", ro_cmd)
+
+
+class GitHubAppAuthTests(unittest.TestCase):
+    def test_jwt_and_installation_token_exchange_and_caching(self) -> None:
+        with TemporaryDirectory() as tmp:
+            key_path = Path(tmp) / "reviewer.pem"
+            key_path.write_text("-----BEGIN RSA PRIVATE KEY-----\nFAKE\n-----END RSA PRIVATE KEY-----\n")
+
+            auth = worker.GitHubAppAuth(app_id="12345", private_key_file=key_path)
+            self.assertTrue(auth.is_configured())
+
+            fake_jwt = types.SimpleNamespace(
+                encode=MagicMock(return_value="signed.jwt.token")
+            )
+            mock_http = MagicMock()
+
+            inst_resp = MagicMock()
+            inst_resp.raise_for_status = MagicMock()
+            inst_resp.json = MagicMock(return_value={"id": 987654})
+
+            tok_resp = MagicMock()
+            tok_resp.raise_for_status = MagicMock()
+            tok_resp.json = MagicMock(
+                return_value={
+                    "token": "ghs_installation_token_1",
+                    "expires_at": "2027-01-01T08:00:00Z",
+                }
+            )
+            mock_http.get = AsyncMock(return_value=inst_resp)
+            mock_http.post = AsyncMock(return_value=tok_resp)
+
+            # 2027-01-01T07:00:00Z -> epoch 1798786800
+            t0 = 1798786800.0
+            with patch.object(worker, "jwt", fake_jwt):
+                token1 = asyncio.run(
+                    auth.get_installation_token(mock_http, "stefancyliax/homelab", now=t0)
+                )
+                self.assertEqual(token1, "ghs_installation_token_1")
+                self.assertEqual(auth.installation_id, "987654")
+                fake_jwt.encode.assert_called_once()
+                payload_arg = fake_jwt.encode.call_args.args[0]
+                self.assertEqual(payload_arg["iss"], "12345")
+                self.assertEqual(payload_arg["iat"], int(t0) - 60)
+                self.assertEqual(payload_arg["exp"], int(t0) + 540)
+                self.assertEqual(fake_jwt.encode.call_args.kwargs["algorithm"], "RS256")
+                mock_http.get.assert_awaited_once()
+                mock_http.post.assert_awaited_once_with(
+                    "/app/installations/987654/access_tokens",
+                    headers={
+                        "Authorization": "Bearer signed.jwt.token",
+                        "Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+
+                # Within cache window (30 minutes later): returns cached token without new API calls
+                token2 = asyncio.run(
+                    auth.get_installation_token(mock_http, "stefancyliax/homelab", now=t0 + 1800)
+                )
+                self.assertEqual(token2, "ghs_installation_token_1")
+                self.assertEqual(mock_http.post.await_count, 1)
+
+                # Inside 2-minute expiry margin: refreshes token reusing cached installation_id
+                tok_resp.json.return_value = {
+                    "token": "ghs_installation_token_2",
+                    "expires_at": "2027-01-01T09:00:00Z",
+                }
+                token3 = asyncio.run(
+                    auth.get_installation_token(mock_http, "stefancyliax/homelab", now=t0 + 3550)
+                )
+                self.assertEqual(token3, "ghs_installation_token_2")
+                self.assertEqual(mock_http.get.await_count, 1)  # did not re-lookup installation
+                self.assertEqual(mock_http.post.await_count, 2)
+
+    def test_unconfigured_app_degrades_gracefully(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp), gh_app_id=None, gh_app_key=None))
+            self.assertFalse(gw.app_auth.is_configured())
+
+            mock_resp = MagicMock()
+            mock_resp.raise_for_status = MagicMock()
+            mock_resp.json = MagicMock(return_value={"id": 1})
+            gw.gh_http.post = AsyncMock(return_value=mock_resp)  # type: ignore[method-assign]
+
+            asyncio.run(gw.submit_pr_review(55, "abc123", "APPROVE", "Looks great"))
+            posted_json = gw.gh_http.post.call_args.kwargs["json"]
+            self.assertEqual(posted_json["event"], "COMMENT")
+            self.assertIn("not provisioned yet", posted_json["body"])
+
+            # Check Run is skipped cleanly when App is not configured
+            res = asyncio.run(
+                gw.create_check_run(
+                    "abc123",
+                    conclusion="success",
+                    title="APPROVE",
+                    summary="ok",
+                    text="details",
+                )
+            )
+            self.assertIsNone(res)
+
+
+class ReviewFallbackTests(unittest.TestCase):
+    def test_quota_error_retries_once_with_fallback_and_notes_in_review_and_check(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            pr_obj = {
+                "number": 77,
+                "title": "feat: test",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/77",
+                "user": {"login": "bot-stefancyliax"},
+                "head": {"sha": "deadbeef1234", "ref": "agy/issue-77"},
+                "base": {"ref": "main"},
+            }
+            check_report = worker.DeterministicCheckReport(changed_files=["README.md"], results=[])
+
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                side_effect=[
+                    RuntimeError("agy exited with 1: HTTP 429 RESOURCE_EXHAUSTED"),
+                    worker.AgyResult(
+                        response=_review_response(verdict="APPROVE", risk="2/10 — Docs only"),
+                        conversation_id=None,
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                ]
+            )
+
+            outcome = asyncio.run(
+                gw.run_review_stage(
+                    workdir=wt,
+                    pr_obj=pr_obj,
+                    check_report=check_report,
+                    linked_issue=77,
+                )
+            )
+            self.assertEqual(gw.run_agy.await_count, 2)
+            self.assertEqual(gw.run_agy.await_args_list[0].kwargs["model"], "claude-opus-5-5-high")
+            self.assertEqual(gw.run_agy.await_args_list[1].kwargs["model"], "gemini-4-neon-xhigh")
+            self.assertEqual(gw.run_agy.await_args_list[0].kwargs["read_only_dirs"], (wt,))
+            self.assertEqual(gw.run_agy.await_args_list[1].kwargs["read_only_dirs"], (wt,))
+            self.assertTrue(outcome.used_fallback)
+            self.assertEqual(outcome.model_used, "gemini-4-neon-xhigh")
+
+            pr_body, conclusion, title, summary, _ = gw._format_review_artifacts(outcome, check_report)
+            self.assertEqual(conclusion, "success")
+            self.assertIn("gemini-4-neon-xhigh", pr_body)
+            self.assertIn("automatic fallback from `claude-opus-5-5-high`", pr_body)
+            self.assertIn("gemini-4-neon-xhigh", summary)
+            self.assertIn("Model fallback", summary)
+            self.assertIn("APPROVE", title)
+
+    def test_non_quota_error_does_not_fallback(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            pr_obj = {
+                "number": 78,
+                "title": "feat: test",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/78",
+                "user": {"login": "bot-stefancyliax"},
+                "head": {"sha": "abc123", "ref": "agy/issue-78"},
+                "base": {"ref": "main"},
+            }
+            check_report = worker.DeterministicCheckReport(changed_files=[], results=[])
+            gw.run_agy = AsyncMock(side_effect=RuntimeError("bwrap failed"))  # type: ignore[method-assign]
+
+            with self.assertRaises(RuntimeError):
+                asyncio.run(
+                    gw.run_review_stage(
+                        workdir=wt,
+                        pr_obj=pr_obj,
+                        check_report=check_report,
+                        linked_issue=78,
+                    )
+                )
+            self.assertEqual(gw.run_agy.await_count, 1)
+
+
+class DeterministicChecksTests(unittest.TestCase):
+    def test_runs_nixos_py_compile_bash_n_and_tests(self) -> None:
+        with TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "wt"
+            (wt / "NixOS" / "modules" / "demo").mkdir(parents=True)
+            (wt / "NixOS" / "check-nodes.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+            (wt / "NixOS" / "modules" / "demo" / "app.py").write_text("x = 1\n")
+            (wt / "NixOS" / "modules" / "demo" / "test_app.py").write_text("import unittest\n")
+            (wt / "scripts").mkdir(parents=True)
+            (wt / "scripts" / "run.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            gw.get_changed_files = AsyncMock(  # type: ignore[method-assign]
+                return_value=[
+                    "NixOS/modules/demo/app.py",
+                    "scripts/run.sh",
+                ]
+            )
+            commands_run: list[list[str]] = []
+
+            async def _fake_subproc(cmd: list[str], *, cwd: Path, timeout: float = 0.0) -> tuple[int, str, str]:
+                commands_run.append(cmd)
+                return 0, "ok", ""
+
+            gw.run_subprocess = AsyncMock(side_effect=_fake_subproc)  # type: ignore[method-assign]
+
+            report = asyncio.run(gw.run_deterministic_checks(wt))
+            self.assertTrue(report.passed)
+            names = [step.name for step in report.results]
+            self.assertIn("NixOS/check-nodes.sh", names)
+            self.assertIn("python3 -m py_compile", names)
+            self.assertIn("bash -n scripts/run.sh", names)
+            self.assertTrue("pytest" in names or "unittest" in names)
+
+    def test_workflow_guard_blocks_github_workflows_edit(self) -> None:
+        with TemporaryDirectory() as tmp:
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            gw.get_changed_files = AsyncMock(  # type: ignore[method-assign]
+                return_value=[".github/workflows/nixos-check.yml"]
+            )
+            report = asyncio.run(gw.run_deterministic_checks(wt, enforce_workflow_guard=True))
+            self.assertFalse(report.passed)
+            self.assertEqual(report.results[0].name, "workflow-guard")
 
 
 class PollOnceTests(unittest.TestCase):
@@ -160,171 +440,185 @@ class PollOnceTests(unittest.TestCase):
                 ],
                 "/repos/stefancyliax/homelab/issues/comments": [],
                 "/repos/stefancyliax/homelab/pulls/comments": [],
+                "/repos/stefancyliax/homelab/pulls": [],
             }
             gw.gh_get = AsyncMock(side_effect=lambda path, **_kw: responses.get(path))  # type: ignore[method-assign]
 
             asyncio.run(gw.poll_once())
             self.assertEqual(self._drain_queue(gw), [])
 
-    def test_assigned_issue_triggers_on_assign_and_on_every_stefan_comment(self) -> None:
+    def test_bot_pr_comments_trigger_without_mention_while_manual_pr_requires_mention(self) -> None:
         with TemporaryDirectory() as tmp:
             gw = worker.GitHubWorker(_make_config(Path(tmp)))
-            issue_obj = {
-                "number": 12,
+            bot_pr = {
+                "number": 60,
                 "state": "open",
-                "title": "Deploy service X",
-                "html_url": "https://github.com/stefancyliax/homelab/issues/12",
-                "user": {"login": "stefancyliax"},
-                "labels": [],
-                "assignees": [{"login": "bot-stefancyliax"}],
+                "title": "feat: bot PR",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/60",
+                "user": {"login": "bot-stefancyliax"},
+                "pull_request": {"url": "https://api.github.com/repos/stefancyliax/homelab/pulls/60"},
+                "head": {"sha": "sha_bot_1", "ref": "agy/issue-60"},
             }
+            manual_pr = {
+                "number": 61,
+                "state": "open",
+                "title": "feat: manual PR",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/61",
+                "user": {"login": "stefancyliax"},
+                "pull_request": {"url": "https://api.github.com/repos/stefancyliax/homelab/pulls/61"},
+                "head": {"sha": "sha_manual_1", "ref": "stefan/manual"},
+            }
+            # Pre-mark both SHAs as already reviewed so we isolate comment trigger assertions
+            gw.state.items["pr:60"] = {"pr_number": 60, "last_reviewed_sha": "sha_bot_1"}
+            gw.state.items["pr:61"] = {"pr_number": 61, "last_reviewed_sha": "sha_manual_1"}
 
-            # Poll 1: initial assignment + pre-existing comment in the same poll window
-            # should enqueue only `issue_assigned` (avoiding duplicate runs).
             responses: dict[str, Any] = {
-                "/repos/stefancyliax/homelab/issues": [issue_obj],
-                "/repos/stefancyliax/homelab/issues/12/events": [
-                    {
-                        "id": 9001,
-                        "event": "assigned",
-                        "assigner": {"login": "stefancyliax"},
-                        "assignee": {"login": "bot-stefancyliax"},
-                    }
-                ],
+                "/repos/stefancyliax/homelab/issues": [],
+                "/repos/stefancyliax/homelab/issues/60": bot_pr,
+                "/repos/stefancyliax/homelab/issues/61": manual_pr,
+                "/repos/stefancyliax/homelab/pulls/60": bot_pr,
+                "/repos/stefancyliax/homelab/pulls/61": manual_pr,
+                "/repos/stefancyliax/homelab/pulls": [bot_pr, manual_pr],
                 "/repos/stefancyliax/homelab/issues/comments": [
                     {
-                        "id": 500,
-                        "body": "Initial context before assign",
+                        "id": 701,
+                        "body": "Please rename this variable.",
                         "user": {"login": "stefancyliax"},
-                        "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/12",
-                        "html_url": "https://github.com/stefancyliax/homelab/issues/12#issuecomment-500",
-                        "created_at": "2026-12-25T10:00:00Z",
-                        "updated_at": "2026-12-25T10:00:00Z",
-                    }
+                        "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/60",
+                        "html_url": "https://github.com/stefancyliax/homelab/pull/60#issuecomment-701",
+                        "created_at": "2027-01-01T10:00:00Z",
+                        "updated_at": "2027-01-01T10:00:00Z",
+                    },
+                    {
+                        "id": 702,
+                        "body": "Note to myself without mention",
+                        "user": {"login": "stefancyliax"},
+                        "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/61",
+                        "html_url": "https://github.com/stefancyliax/homelab/pull/61#issuecomment-702",
+                        "created_at": "2027-01-01T10:01:00Z",
+                        "updated_at": "2027-01-01T10:01:00Z",
+                    },
                 ],
-                "/repos/stefancyliax/homelab/pulls/comments": [],
+                "/repos/stefancyliax/homelab/pulls/comments": [
+                    {
+                        "id": 801,
+                        "body": "Use port 8085 here.",
+                        "user": {"login": "stefancyliax"},
+                        "pull_request_url": "https://api.github.com/repos/stefancyliax/homelab/pulls/60",
+                        "html_url": "https://github.com/stefancyliax/homelab/pull/60#discussion_r801",
+                        "path": "NixOS/modules/demo.nix",
+                        "line": 42,
+                        "created_at": "2027-01-01T10:02:00Z",
+                        "updated_at": "2027-01-01T10:02:00Z",
+                    },
+                    {
+                        "id": 802,
+                        "body": "Inline self-note without mention",
+                        "user": {"login": "stefancyliax"},
+                        "pull_request_url": "https://api.github.com/repos/stefancyliax/homelab/pulls/61",
+                        "html_url": "https://github.com/stefancyliax/homelab/pull/61#discussion_r802",
+                        "path": "README.md",
+                        "line": 10,
+                        "created_at": "2027-01-01T10:03:00Z",
+                        "updated_at": "2027-01-01T10:03:00Z",
+                    },
+                ],
             }
             gw.gh_get = AsyncMock(side_effect=lambda path, **_kw: responses.get(path))  # type: ignore[method-assign]
 
             asyncio.run(gw.poll_once())
             triggers = self._drain_queue(gw)
-            self.assertEqual(len(triggers), 1)
-            self.assertEqual(triggers[0].kind, "issue_assigned")
-            self.assertTrue(triggers[0].is_assigned)
+            self.assertEqual(
+                [(t.kind, t.number, t.comment_id, t.is_bot_pr) for t in triggers],
+                [
+                    ("pr_comment", 60, 701, True),
+                    ("pr_review_comment", 60, 801, True),
+                ],
+            )
 
-            # Simulate assignment trigger finished
-            gw.state.mark_processed(triggers[0].trigger_id)
+            # Adding @bot-stefancyliax on manual PR comment 702 and inline 802 SHOULD trigger
             gw.enqueued_ids.clear()
-
-            # Poll 2: bot asks a question (ignored) + stefancyliax answers WITHOUT @mention (triggers!)
-            responses["/repos/stefancyliax/homelab/issues/12"] = issue_obj
             responses["/repos/stefancyliax/homelab/issues/comments"] = [
                 {
-                    "id": 501,
-                    "body": "1. Should this run on phil or vault?",
-                    "user": {"login": "bot-stefancyliax"},
-                    "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/12",
-                    "html_url": "https://github.com/stefancyliax/homelab/issues/12#issuecomment-501",
-                    "created_at": "2026-12-25T10:01:00Z",
-                    "updated_at": "2026-12-25T10:01:00Z",
-                },
-                {
-                    "id": 502,
-                    "body": "Put it on vault please.",
+                    "id": 702,
+                    "body": "@bot-stefancyliax please apply this fix",
                     "user": {"login": "stefancyliax"},
-                    "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/12",
-                    "html_url": "https://github.com/stefancyliax/homelab/issues/12#issuecomment-502",
-                    "created_at": "2026-12-25T10:02:00Z",
-                    "updated_at": "2026-12-25T10:02:00Z",
-                },
+                    "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/61",
+                    "html_url": "https://github.com/stefancyliax/homelab/pull/61#issuecomment-702",
+                    "created_at": "2027-01-01T10:01:00Z",
+                    "updated_at": "2027-01-01T10:05:00Z",
+                }
             ]
-
-            asyncio.run(gw.poll_once())
-            triggers = self._drain_queue(gw)
-            self.assertEqual(len(triggers), 1)
-            self.assertEqual(triggers[0].kind, "issue_assigned_comment")
-            self.assertEqual(triggers[0].comment_id, 502)
-            self.assertTrue(triggers[0].is_assigned)
-
-    def test_unassigned_issue_mention_triggers_update_only_and_non_mention_ignored(self) -> None:
-        with TemporaryDirectory() as tmp:
-            gw = worker.GitHubWorker(_make_config(Path(tmp)))
-            unassigned_issue = {
-                "number": 20,
-                "state": "open",
-                "title": "Idea",
-                "html_url": "https://github.com/stefancyliax/homelab/issues/20",
-                "user": {"login": "stefancyliax"},
-                "labels": [],
-                "assignees": [],
-            }
-            responses: dict[str, Any] = {
-                "/repos/stefancyliax/homelab/issues": [unassigned_issue],
-                "/repos/stefancyliax/homelab/issues/20": unassigned_issue,
-                "/repos/stefancyliax/homelab/issues/comments": [
-                    {
-                        "id": 600,
-                        "body": "Just a note to myself",
-                        "user": {"login": "stefancyliax"},
-                        "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/20",
-                        "html_url": "https://github.com/stefancyliax/homelab/issues/20#issuecomment-600",
-                        "created_at": "2026-12-25T10:00:00Z",
-                        "updated_at": "2026-12-25T10:00:00Z",
-                    },
-                    {
-                        "id": 601,
-                        "body": "@bot-stefancyliax also consider Authelia SSO",
-                        "user": {"login": "stefancyliax"},
-                        "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/20",
-                        "html_url": "https://github.com/stefancyliax/homelab/issues/20#issuecomment-601",
-                        "created_at": "2026-12-25T10:01:00Z",
-                        "updated_at": "2026-12-25T10:01:00Z",
-                    },
-                ],
-                "/repos/stefancyliax/homelab/pulls/comments": [],
-            }
-            gw.gh_get = AsyncMock(side_effect=lambda path, **_kw: responses.get(path))  # type: ignore[method-assign]
-
-            asyncio.run(gw.poll_once())
-            triggers = self._drain_queue(gw)
-            self.assertEqual(len(triggers), 1)
-            self.assertEqual(triggers[0].kind, "issue_mention_update")
-            self.assertEqual(triggers[0].comment_id, 601)
-            self.assertFalse(triggers[0].is_assigned)
-
-            # Even if the issue is later assigned (without a new assigned event processed here),
-            # comment 600 (seen while unassigned without mention) must not fire retroactively.
-            gw.state.mark_processed("issue_comment:601")
-            gw.enqueued_ids.clear()
-            assigned_issue = dict(unassigned_issue, assignees=[{"login": "bot-stefancyliax"}])
-            responses["/repos/stefancyliax/homelab/issues"] = []
-            responses["/repos/stefancyliax/homelab/issues/20"] = assigned_issue
-            asyncio.run(gw.poll_once())
-            self.assertEqual(self._drain_queue(gw), [])
-
-            # Editing comment 600 to add @bot-stefancyliax while unassigned SHOULD trigger!
-            responses["/repos/stefancyliax/homelab/issues/20"] = unassigned_issue
-            responses["/repos/stefancyliax/homelab/issues/comments"] = [
+            responses["/repos/stefancyliax/homelab/pulls/comments"] = [
                 {
-                    "id": 600,
-                    "body": "@bot-stefancyliax please include this note",
+                    "id": 802,
+                    "body": "@bot-stefancyliax fix typo here",
                     "user": {"login": "stefancyliax"},
-                    "issue_url": "https://api.github.com/repos/stefancyliax/homelab/issues/20",
-                    "html_url": "https://github.com/stefancyliax/homelab/issues/20#issuecomment-600",
-                    "created_at": "2026-12-25T10:00:00Z",
-                    "updated_at": "2026-12-25T10:05:00Z",
+                    "pull_request_url": "https://api.github.com/repos/stefancyliax/homelab/pulls/61",
+                    "html_url": "https://github.com/stefancyliax/homelab/pull/61#discussion_r802",
+                    "path": "README.md",
+                    "line": 10,
+                    "created_at": "2027-01-01T10:03:00Z",
+                    "updated_at": "2027-01-01T10:06:00Z",
                 }
             ]
             asyncio.run(gw.poll_once())
+            triggers2 = self._drain_queue(gw)
+            self.assertEqual(
+                [(t.kind, t.number, t.comment_id, t.is_bot_pr) for t in triggers2],
+                [
+                    ("pr_comment", 61, 702, False),
+                    ("pr_review_comment", 61, 802, False),
+                ],
+            )
+
+    def test_head_sha_polling_triggers_review_once_per_commit(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            pr_v1 = {
+                "number": 70,
+                "state": "open",
+                "title": "docs: update guide",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/70",
+                "user": {"login": "stefancyliax"},
+                "head": {"sha": "commit_sha_1", "ref": "docs/update"},
+            }
+            responses: dict[str, Any] = {
+                "/repos/stefancyliax/homelab/issues": [],
+                "/repos/stefancyliax/homelab/issues/comments": [],
+                "/repos/stefancyliax/homelab/pulls/comments": [],
+                "/repos/stefancyliax/homelab/pulls": [pr_v1],
+            }
+            gw.gh_get = AsyncMock(side_effect=lambda path, **_kw: responses.get(path))  # type: ignore[method-assign]
+
+            # Poll 1: new SHA triggers pr_commit_review
+            asyncio.run(gw.poll_once())
             triggers = self._drain_queue(gw)
             self.assertEqual(len(triggers), 1)
-            self.assertEqual(triggers[0].kind, "issue_mention_update")
-            self.assertEqual(triggers[0].comment_id, 600)
+            self.assertEqual(triggers[0].kind, "pr_commit_review")
+            self.assertEqual(triggers[0].head_sha, "commit_sha_1")
+            self.assertFalse(triggers[0].is_bot_pr)
+
+            # Mark commit_sha_1 reviewed; Poll 2 with same SHA must NOT re-trigger
+            gw.state.mark_processed(triggers[0].trigger_id)
+            gw.state.items["pr:70"] = {"pr_number": 70, "last_reviewed_sha": "commit_sha_1"}
+            gw.enqueued_ids.clear()
+            asyncio.run(gw.poll_once())
+            self.assertEqual(self._drain_queue(gw), [])
+
+            # Push commit_sha_2; Poll 3 MUST trigger new pr_commit_review
+            responses["/repos/stefancyliax/homelab/pulls"] = [
+                dict(pr_v1, head={"sha": "commit_sha_2", "ref": "docs/update"})
+            ]
+            asyncio.run(gw.poll_once())
+            triggers3 = self._drain_queue(gw)
+            self.assertEqual(len(triggers3), 1)
+            self.assertEqual(triggers3[0].head_sha, "commit_sha_2")
 
 
 class ProcessTriggerTests(unittest.TestCase):
-    def _setup_worker(self, tmp: str) -> worker.GitHubWorker:
-        gw = worker.GitHubWorker(_make_config(Path(tmp)))
+    def _setup_worker(self, tmp: str, *, max_fix_loops: int = 3) -> worker.GitHubWorker:
+        gw = worker.GitHubWorker(_make_config(Path(tmp), max_fix_loops=max_fix_loops))
         gw.add_reaction = AsyncMock()  # type: ignore[method-assign]
         gw.set_issue_status = AsyncMock()  # type: ignore[method-assign]
         gw.set_pr_assignees = AsyncMock()  # type: ignore[method-assign]
@@ -332,103 +626,24 @@ class ProcessTriggerTests(unittest.TestCase):
         gw.post_issue_comment = AsyncMock()  # type: ignore[method-assign]
         gw.send_matrix_message = AsyncMock()  # type: ignore[method-assign]
         gw.refresh_repo_readonly_safe = AsyncMock()  # type: ignore[method-assign]
+        gw.submit_pr_review = AsyncMock()  # type: ignore[method-assign]
+        gw.create_check_run = AsyncMock()  # type: ignore[method-assign]
         return gw
 
-    def test_mention_only_update_sets_todo_when_entropy_zero_and_draft_when_open(self) -> None:
+    def test_assigned_issue_spec_gate_stops_before_worktree_when_entropy_positive(self) -> None:
         with TemporaryDirectory() as tmp:
             gw = self._setup_worker(tmp)
             gw.ensure_worktree = AsyncMock()  # type: ignore[method-assign]
-            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
-                return_value=worker.AgyResult(
-                    response=(
-                        "Updated issue #20.\n"
-                        "STATUS: ISSUE_UPDATED\n"
-                        "PR_URL: NONE\n"
-                        "ENTROPY: 0/10 — All open questions clarified\n"
-                        "RISK: N/A\n"
-                        "SUMMARY: Issue #20 aktualisiert."
-                    ),
-                    conversation_id="conv-refine-1",
-                    status="SUCCESS",
-                    raw_stdout="",
-                )
-            )
-
-            trig = worker.Trigger(
-                trigger_id="issue_comment:601",
-                kind="issue_mention_update",
-                number=20,
-                is_pr=False,
-                title="Idea",
-                html_url="https://github.com/stefancyliax/homelab/issues/20",
-                is_assigned=False,
-                current_status="Backlog",
-                comment_id=601,
-                comment_body="@bot-stefancyliax use vault",
-            )
-            asyncio.run(gw.process_trigger(trig))
-
-            gw.ensure_worktree.assert_not_awaited()
-            gw.refresh_repo_readonly_safe.assert_awaited_once()
-            _, kwargs = gw.run_agy.call_args
-            self.assertEqual(kwargs["read_only_dirs"], (gw.config.repo_dir,))
-            gw.send_matrix_message.assert_not_awaited()
-            gw.add_reaction.assert_any_await(trig, "+1")
-            gw.set_issue_status.assert_awaited_once_with(20, worker.STATUS_TODO)
-            self.assertEqual(gw.state.items["issue:20"]["refine_conversation_id"], "conv-refine-1")
-            self.assertNotIn("conversation_id", gw.state.items["issue:20"])
-
-            # Mention-only update with Entropy > 0 sets Draft
-            gw.set_issue_status.reset_mock()
-            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
-                return_value=worker.AgyResult(
-                    response=(
-                        "Updated issue #20.\n"
-                        "STATUS: ISSUE_UPDATED\n"
-                        "PR_URL: NONE\n"
-                        "ENTROPY: 3/10 — Backup policy still open\n"
-                        "RISK: N/A\n"
-                        "SUMMARY: Issue #20 aktualisiert."
-                    ),
-                    conversation_id="conv-refine-1",
-                    status="SUCCESS",
-                    raw_stdout="",
-                )
-            )
-            trig2 = worker.Trigger(
-                trigger_id="issue_comment:602",
-                kind="issue_mention_update",
-                number=20,
-                is_pr=False,
-                title="Idea",
-                html_url="https://github.com/stefancyliax/homelab/issues/20",
-                is_assigned=False,
-                current_status="Todo",
-                comment_id=602,
-                comment_body="@bot-stefancyliax also consider backups",
-            )
-            asyncio.run(gw.process_trigger(trig2))
-            gw.set_issue_status.assert_awaited_once_with(20, worker.STATUS_DRAFT)
-
-    def test_assigned_issue_clarification_moves_in_progress_to_draft_without_matrix(self) -> None:
-        with TemporaryDirectory() as tmp:
-            gw = self._setup_worker(tmp)
-            wt = Path(tmp) / "wt"
-            wt.mkdir()
-            gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-12-test"))  # type: ignore[method-assign]
-            gw.find_open_pr_for_branch = AsyncMock(return_value=None)  # type: ignore[method-assign]
-            gw.gh_get = AsyncMock(return_value={"body": "**Entropy:** 3/10 — Open questions"})  # type: ignore[method-assign]
+            gw.gh_get = AsyncMock(return_value={"body": "**Entropy:** 4/10 — Open decisions"})  # type: ignore[method-assign]
             gw.run_agy = AsyncMock(  # type: ignore[method-assign]
                 return_value=worker.AgyResult(
                     response=(
                         "Posted clarifying questions.\n"
                         "STATUS: NEEDS_CLARIFICATION\n"
-                        "PR_URL: NONE\n"
-                        "ENTROPY: 3/10 — Host placement open\n"
-                        "RISK: N/A\n"
+                        "ENTROPY: 4/10 — Open decisions\n"
                         "SUMMARY: Rückfragen offen."
                     ),
-                    conversation_id="conv-work-1",
+                    conversation_id="conv-spec-1",
                     status="SUCCESS",
                     raw_stdout="",
                 )
@@ -446,71 +661,356 @@ class ProcessTriggerTests(unittest.TestCase):
             )
             asyncio.run(gw.process_trigger(trig))
 
+            gw.ensure_worktree.assert_not_awaited()
             gw.send_matrix_message.assert_not_awaited()
+            self.assertEqual(gw.run_agy.await_args.kwargs["model"], "gemini-4-neon-high")
+            self.assertEqual(gw.run_agy.await_args.kwargs["read_only_dirs"], (gw.config.repo_dir,))
             self.assertEqual(
                 [c.args for c in gw.set_issue_status.await_args_list],
                 [(12, worker.STATUS_IN_PROGRESS), (12, worker.STATUS_DRAFT)],
             )
-            self.assertNotIn(12, gw.processing_issues)
-            self.assertEqual(gw.state.items["issue:12"]["conversation_id"], "conv-work-1")
 
-    def test_assigned_issue_entropy_zero_moves_in_progress_to_in_review_and_notifies_matrix(self) -> None:
+    def test_staged_pipeline_spec_impl_checks_review_and_fix_loop_recovery(self) -> None:
         with TemporaryDirectory() as tmp:
-            gw = self._setup_worker(tmp)
+            gw = self._setup_worker(tmp, max_fix_loops=3)
             wt = Path(tmp) / "wt"
             wt.mkdir()
             gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-12-test"))  # type: ignore[method-assign]
+            gw.gh_get = AsyncMock(return_value={"body": "**Entropy:** 0/10 — Ready"})  # type: ignore[method-assign]
             gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
-                return_value={
-                    "number": 55,
-                    "title": "feat: deploy service X",
-                    "html_url": "https://github.com/stefancyliax/homelab/pull/55",
-                    "body": "**Entropy:** 0/10\n**Risk:** 3/10 — Isolated service",
-                }
+                side_effect=[
+                    {
+                        "number": 55,
+                        "title": "feat: deploy service X",
+                        "html_url": "https://github.com/stefancyliax/homelab/pull/55",
+                        "user": {"login": "bot-stefancyliax"},
+                        "head": {"sha": "sha_attempt_1", "ref": "agy/issue-12-test"},
+                        "base": {"ref": "main"},
+                    },
+                    {
+                        "number": 55,
+                        "title": "feat: deploy service X",
+                        "html_url": "https://github.com/stefancyliax/homelab/pull/55",
+                        "user": {"login": "bot-stefancyliax"},
+                        "head": {"sha": "sha_attempt_2", "ref": "agy/issue-12-test"},
+                        "base": {"ref": "main"},
+                    },
+                ]
+            )
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(
+                    changed_files=["NixOS/modules/demo.nix"],
+                    results=[
+                        worker.CheckStepResult(
+                            name="NixOS/check-nodes.sh",
+                            command="bash ./NixOS/check-nodes.sh",
+                            passed=True,
+                            returncode=0,
+                            output="All nodes evaluate.",
+                        )
+                    ],
+                )
             )
             gw.run_agy = AsyncMock(  # type: ignore[method-assign]
-                return_value=worker.AgyResult(
-                    response=(
-                        "Implemented.\n"
-                        "STATUS: PR_OPENED\n"
-                        "PR_URL: https://github.com/stefancyliax/homelab/pull/55\n"
-                        "ENTROPY: 0/10 — Implemented\n"
-                        "RISK: 3/10 — Isolated service\n"
-                        "SUMMARY: PR #55 wurde erstellt."
+                side_effect=[
+                    # 1. Spec agent -> READY_FOR_IMPL
+                    worker.AgyResult(
+                        response="STATUS: READY_FOR_IMPL\nENTROPY: 0/10 — Ready\nSUMMARY: Bereit.",
+                        conversation_id="conv-spec-1",
+                        status="SUCCESS",
+                        raw_stdout="",
                     ),
-                    conversation_id="conv-work-1",
-                    status="SUCCESS",
-                    raw_stdout="",
-                )
+                    # 2. Implementation agent -> opens PR
+                    worker.AgyResult(
+                        response=(
+                            "STATUS: PR_OPENED\n"
+                            "PR_URL: https://github.com/stefancyliax/homelab/pull/55\n"
+                            "ENTROPY: 0/10 — Done\n"
+                            "RISK: 4/10 — New module\n"
+                            "SUMMARY: PR erstellt."
+                        ),
+                        conversation_id="conv-impl-1",
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                    # 3. Review & Risk agent -> REQUEST_CHANGES
+                    worker.AgyResult(
+                        response=_review_response(
+                            verdict="REQUEST_CHANGES",
+                            risk="5/10 — Missing docs update",
+                            body="### Blocking Findings\n1. Update `docs/architecture.md`.",
+                        ),
+                        conversation_id=None,
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                    # 4. Implementation fix loop 1
+                    worker.AgyResult(
+                        response=(
+                            "STATUS: PR_UPDATED\n"
+                            "PR_URL: https://github.com/stefancyliax/homelab/pull/55\n"
+                            "ENTROPY: 0/10 — Fixed\n"
+                            "RISK: 4/10 — Updated docs\n"
+                            "SUMMARY: Doku ergänzt."
+                        ),
+                        conversation_id="conv-impl-1",
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                    # 5. Review & Risk agent -> APPROVE
+                    worker.AgyResult(
+                        response=_review_response(
+                            verdict="APPROVE",
+                            risk="4/10 — Clean isolated module",
+                            summary_de="PR #55 wurde geprüft und freigegeben.",
+                        ),
+                        conversation_id=None,
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                ]
             )
 
             trig = worker.Trigger(
-                trigger_id="issue_comment:502",
-                kind="issue_assigned_comment",
+                trigger_id="event:9010",
+                kind="issue_assigned",
                 number=12,
                 is_pr=False,
                 title="Deploy service X",
                 html_url="https://github.com/stefancyliax/homelab/issues/12",
                 is_assigned=True,
-                current_status="Draft",
-                comment_id=502,
-                comment_body="Put it on vault please.",
+                current_status="Todo",
             )
             asyncio.run(gw.process_trigger(trig))
 
+            self.assertEqual(gw.run_agy.await_count, 5)
+            # Check per-stage models and bwrap usage
+            self.assertEqual(gw.run_agy.await_args_list[0].kwargs["model"], "gemini-4-neon-high")
+            self.assertEqual(gw.run_agy.await_args_list[0].kwargs["read_only_dirs"], (gw.config.repo_dir,))
+            self.assertEqual(gw.run_agy.await_args_list[1].kwargs["model"], "gemini-4-neon-high")
+            self.assertEqual(gw.run_agy.await_args_list[1].kwargs["read_only_dirs"], ())
+            self.assertEqual(gw.run_agy.await_args_list[2].kwargs["model"], "claude-opus-5-5-high")
+            self.assertEqual(gw.run_agy.await_args_list[2].kwargs["read_only_dirs"], (wt,))
+            self.assertEqual(gw.run_agy.await_args_list[3].kwargs["model"], "gemini-4-neon-high")
+            self.assertEqual(gw.run_agy.await_args_list[4].kwargs["model"], "claude-opus-5-5-high")
+            self.assertEqual(gw.run_agy.await_args_list[4].kwargs["read_only_dirs"], (wt,))
+
+            self.assertEqual(gw.submit_pr_review.await_count, 2)
+            self.assertEqual(gw.submit_pr_review.await_args_list[0].args[2], "REQUEST_CHANGES")
+            self.assertEqual(gw.submit_pr_review.await_args_list[1].args[2], "APPROVE")
+            self.assertEqual(gw.create_check_run.await_count, 2)
+            self.assertEqual(gw.create_check_run.await_args_list[0].kwargs["conclusion"], "failure")
+            self.assertEqual(gw.create_check_run.await_args_list[1].kwargs["conclusion"], "success")
+            self.assertEqual(gw.state.items["issue:12"]["last_reviewed_sha"], "sha_attempt_2")
+            self.assertEqual(gw.state.items["issue:12"]["fix_loops_used"], 1)
+            gw.send_matrix_message.assert_awaited_once()
             self.assertEqual(
                 [c.args for c in gw.set_issue_status.await_args_list],
                 [(12, worker.STATUS_IN_PROGRESS), (12, worker.STATUS_IN_REVIEW)],
             )
-            gw.add_reaction.assert_any_await(trig, "rocket")
+
+    def test_fix_loop_cap_escalates_after_max_fix_loops(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp, max_fix_loops=2)
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-99"))  # type: ignore[method-assign]
+            pr_obj = {
+                "number": 99,
+                "state": "open",
+                "title": "feat: stub",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/99",
+                "user": {"login": "bot-stefancyliax"},
+                "head": {"sha": "sha_stuck", "ref": "agy/issue-99"},
+                "base": {"ref": "main"},
+            }
+            gw.gh_get = AsyncMock(return_value=pr_obj)  # type: ignore[method-assign]
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(changed_files=[], results=[])
+            )
+            # 1 review + 1 fix + 1 review + 1 fix + 1 final review (total 3 reviews, 2 fixes) -> escalate
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                side_effect=[
+                    worker.AgyResult(_review_response(verdict="REQUEST_CHANGES"), None, "SUCCESS", ""),
+                    worker.AgyResult("STATUS: PR_UPDATED", "conv-impl", "SUCCESS", ""),
+                    worker.AgyResult(_review_response(verdict="REQUEST_CHANGES"), None, "SUCCESS", ""),
+                    worker.AgyResult("STATUS: PR_UPDATED", "conv-impl", "SUCCESS", ""),
+                    worker.AgyResult(_review_response(verdict="REQUEST_CHANGES"), None, "SUCCESS", ""),
+                ]
+            )
+
+            trig = worker.Trigger(
+                trigger_id="pr_commit:99:sha_stuck",
+                kind="pr_commit_review",
+                number=99,
+                is_pr=True,
+                title="feat: stub",
+                html_url="https://github.com/stefancyliax/homelab/pull/99",
+                is_bot_pr=True,
+                head_sha="sha_stuck",
+                head_ref="agy/issue-99",
+            )
+            asyncio.run(gw.process_trigger(trig))
+
+            self.assertEqual(gw.run_agy.await_count, 5)
+            self.assertEqual(gw.submit_pr_review.await_count, 3)
             gw.post_issue_comment.assert_awaited_once()
+            escalation_body = gw.post_issue_comment.await_args.args[1]
+            self.assertIn("@stefancyliax", escalation_body)
+            self.assertIn("2/2", escalation_body)
             gw.send_matrix_message.assert_awaited_once()
 
-    def test_assigned_issue_failure_restores_previous_status_and_alerts_matrix(self) -> None:
+    def test_manual_pr_commit_review_does_not_auto_fix_on_request_changes(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp, max_fix_loops=3)
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gw.ensure_worktree = AsyncMock(return_value=(wt, "stefan/manual"))  # type: ignore[method-assign]
+            pr_obj = {
+                "number": 105,
+                "state": "open",
+                "title": "docs: manual edit",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/105",
+                "user": {"login": "stefancyliax"},
+                "head": {"sha": "sha_manual_9", "ref": "stefan/manual"},
+                "base": {"ref": "main"},
+            }
+            gw.gh_get = AsyncMock(return_value=pr_obj)  # type: ignore[method-assign]
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(changed_files=["README.md"], results=[])
+            )
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.AgyResult(
+                    _review_response(verdict="REQUEST_CHANGES", risk="2/10 — Style issue"),
+                    None,
+                    "SUCCESS",
+                    "",
+                )
+            )
+
+            trig = worker.Trigger(
+                trigger_id="pr_commit:105:sha_manual_9",
+                kind="pr_commit_review",
+                number=105,
+                is_pr=True,
+                title="docs: manual edit",
+                html_url="https://github.com/stefancyliax/homelab/pull/105",
+                is_bot_pr=False,
+                head_sha="sha_manual_9",
+                head_ref="stefan/manual",
+            )
+            asyncio.run(gw.process_trigger(trig))
+
+            # Only one Review & Risk call; no Implementation fix loops on manual PR
+            self.assertEqual(gw.run_agy.await_count, 1)
+            self.assertEqual(gw.run_agy.await_args.kwargs["model"], "claude-opus-5-5-high")
+            gw.submit_pr_review.assert_awaited_once()
+            gw.create_check_run.assert_awaited_once()
+            gw.post_issue_comment.assert_not_awaited()
+            gw.send_matrix_message.assert_not_awaited()
+            self.assertEqual(gw.state.items["pr:105"]["last_reviewed_sha"], "sha_manual_9")
+
+    def test_mention_only_spec_sets_todo_or_draft_without_worktree(self) -> None:
         with TemporaryDirectory() as tmp:
             gw = self._setup_worker(tmp)
-            gw.ensure_worktree = AsyncMock(side_effect=RuntimeError("git fetch failed"))  # type: ignore[method-assign]
+            gw.ensure_worktree = AsyncMock()  # type: ignore[method-assign]
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.AgyResult(
+                    response="STATUS: ISSUE_UPDATED\nENTROPY: 0/10 — Ready\nSUMMARY: Issue aktualisiert.",
+                    conversation_id="conv-spec-20",
+                    status="SUCCESS",
+                    raw_stdout="",
+                )
+            )
+            trig = worker.Trigger(
+                trigger_id="issue_comment:601",
+                kind="issue_mention_update",
+                number=20,
+                is_pr=False,
+                title="Idea",
+                html_url="https://github.com/stefancyliax/homelab/issues/20",
+                is_assigned=False,
+                current_status="Backlog",
+                comment_id=601,
+                comment_body="@bot-stefancyliax use vault",
+            )
+            asyncio.run(gw.process_trigger(trig))
 
+            gw.ensure_worktree.assert_not_awaited()
+            gw.send_matrix_message.assert_not_awaited()
+            gw.set_issue_status.assert_awaited_once_with(20, worker.STATUS_TODO)
+            self.assertEqual(gw.state.items["issue:20"]["spec_conversation_id"], "conv-spec-20")
+
+    def test_deterministic_check_failure_feeds_back_and_escalates_at_cap(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp, max_fix_loops=1)
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-44"))  # type: ignore[method-assign]
+            gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
+                return_value={
+                    "number": 44,
+                    "title": "fix: broken check",
+                    "html_url": "https://github.com/stefancyliax/homelab/pull/44",
+                    "user": {"login": "bot-stefancyliax"},
+                    "head": {"sha": "sha_bad", "ref": "agy/issue-44"},
+                    "base": {"ref": "main"},
+                }
+            )
+            gw.gh_get = AsyncMock(  # type: ignore[method-assign]
+                return_value={
+                    "number": 44,
+                    "title": "fix: broken check",
+                    "html_url": "https://github.com/stefancyliax/homelab/pull/44",
+                    "user": {"login": "bot-stefancyliax"},
+                    "head": {"sha": "sha_bad", "ref": "agy/issue-44"},
+                    "base": {"ref": "main"},
+                }
+            )
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(
+                    changed_files=["NixOS/modules/broken.nix"],
+                    results=[
+                        worker.CheckStepResult(
+                            name="NixOS/check-nodes.sh",
+                            command="bash ./NixOS/check-nodes.sh",
+                            passed=False,
+                            returncode=1,
+                            output="error: undefined variable foo",
+                        )
+                    ],
+                )
+            )
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.AgyResult("STATUS: PR_UPDATED", "conv-impl-44", "SUCCESS", "")
+            )
+
+            trig = worker.Trigger(
+                trigger_id="pr_comment:440",
+                kind="pr_comment",
+                number=44,
+                is_pr=True,
+                title="fix: broken check",
+                html_url="https://github.com/stefancyliax/homelab/pull/44",
+                is_bot_pr=True,
+                comment_id=440,
+                comment_body="Please update the option.",
+            )
+            asyncio.run(gw.process_trigger(trig))
+
+            # 1 initial impl + 1 check_fix loop -> escalate without calling Review & Risk
+            self.assertEqual(gw.run_agy.await_count, 2)
+            gw.submit_pr_review.assert_not_awaited()
+            gw.create_check_run.assert_awaited_once()
+            self.assertEqual(gw.create_check_run.await_args.kwargs["conclusion"], "failure")
+            gw.post_issue_comment.assert_awaited_once()
+            self.assertIn("@stefancyliax", gw.post_issue_comment.await_args.args[1])
+            gw.send_matrix_message.assert_awaited_once()
+
+    def test_assigned_issue_failure_restores_previous_status(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp)
+            gw.refresh_repo_readonly_safe = AsyncMock(side_effect=RuntimeError("git fetch failed"))  # type: ignore[method-assign]
             trig = worker.Trigger(
                 trigger_id="event:9002",
                 kind="issue_assigned",
@@ -522,7 +1022,6 @@ class ProcessTriggerTests(unittest.TestCase):
                 current_status="Todo",
             )
             asyncio.run(gw.process_trigger(trig))
-
             self.assertEqual(
                 [c.args for c in gw.set_issue_status.await_args_list],
                 [(14, worker.STATUS_IN_PROGRESS), (14, "Todo")],
@@ -537,13 +1036,19 @@ class ProcessTriggerTests(unittest.TestCase):
             wt = Path(tmp) / "wt"
             wt.mkdir()
             gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-12-test"))  # type: ignore[method-assign]
-            gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
-                return_value={
-                    "number": 55,
-                    "title": "feat: deploy service X",
-                    "html_url": "https://github.com/stefancyliax/homelab/pull/55",
-                    "body": "**Entropy:** 0/10\n**Risk:** 3/10 — Isolated service",
-                }
+            pr_obj = {
+                "number": 55,
+                "title": "feat: deploy service X",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/55",
+                "body": "**Entropy:** 0/10\n**Risk:** 3/10 — Isolated service",
+                "head": {"sha": "sha55_update"},
+                "base": {"ref": "main"},
+                "user": {"login": "bot-stefancyliax"},
+            }
+            gw.gh_get = AsyncMock(return_value=pr_obj)  # type: ignore[method-assign]
+            gw.find_open_pr_for_branch = AsyncMock(return_value=pr_obj)  # type: ignore[method-assign]
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(changed_files=[], results=[])
             )
             gw.run_agy = AsyncMock(  # type: ignore[method-assign]
                 return_value=worker.AgyResult(
@@ -570,6 +1075,7 @@ class ProcessTriggerTests(unittest.TestCase):
                 html_url="https://github.com/stefancyliax/homelab/pull/55",
                 comment_id=700,
                 comment_body="@bot-stefancyliax change the port",
+                is_bot_pr=True,
             )
             asyncio.run(gw.process_trigger(trig))
 
@@ -577,21 +1083,33 @@ class ProcessTriggerTests(unittest.TestCase):
             for call in gw.add_reaction.await_args_list:
                 self.assertNotEqual(call.args[1], "rocket")
 
-            # Follow-up answer applies changes and notifies Matrix
+            # Follow-up answer applies changes, runs review, and notifies Matrix
             gw.run_agy = AsyncMock(  # type: ignore[method-assign]
-                return_value=worker.AgyResult(
-                    response=(
-                        "Updated port.\n"
-                        "STATUS: PR_UPDATED\n"
-                        "PR_URL: https://github.com/stefancyliax/homelab/pull/55\n"
-                        "ENTROPY: 0/10 — Updated\n"
-                        "RISK: 3/10 — Isolated service\n"
-                        "SUMMARY: Port in PR #55 aktualisiert."
+                side_effect=[
+                    worker.AgyResult(
+                        response=(
+                            "Updated port.\n"
+                            "STATUS: PR_UPDATED\n"
+                            "PR_URL: https://github.com/stefancyliax/homelab/pull/55\n"
+                            "ENTROPY: 0/10 — Updated\n"
+                            "RISK: 3/10 — Isolated service\n"
+                            "SUMMARY: Port in PR #55 aktualisiert."
+                        ),
+                        conversation_id="conv-pr-1",
+                        status="SUCCESS",
+                        raw_stdout="",
                     ),
-                    conversation_id="conv-pr-1",
-                    status="SUCCESS",
-                    raw_stdout="",
-                )
+                    worker.AgyResult(
+                        response=_review_response(
+                            verdict="APPROVE",
+                            risk="3/10 — Isolated service",
+                            summary_de="Port in PR #55 aktualisiert.",
+                        ),
+                        conversation_id=None,
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                ]
             )
             trig2 = worker.Trigger(
                 trigger_id="pr_comment:701",
@@ -602,6 +1120,7 @@ class ProcessTriggerTests(unittest.TestCase):
                 html_url="https://github.com/stefancyliax/homelab/pull/55",
                 comment_id=701,
                 comment_body="@bot-stefancyliax use 8085",
+                is_bot_pr=True,
             )
             asyncio.run(gw.process_trigger(trig2))
             gw.add_reaction.assert_any_await(trig2, "rocket")
@@ -613,6 +1132,7 @@ class ProcessTriggerTests(unittest.TestCase):
             wt = Path(tmp) / "wt"
             wt.mkdir()
             gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-55-ssh"))  # type: ignore[method-assign]
+            gw.gh_get = AsyncMock(return_value={"body": "**Entropy:** 0/10 — Ready"})  # type: ignore[method-assign]
             gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
                 return_value={
                     "number": 58,
@@ -621,22 +1141,46 @@ class ProcessTriggerTests(unittest.TestCase):
                     "title": "feat(nixos): enable SSH access",
                     "html_url": "https://github.com/stefancyliax/homelab/pull/58",
                     "body": "**Entropy:** 0/10\n**Risk:** 9/10 — Modifies common.nix",
+                    "head": {"sha": "sha58_ssh"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "bot-stefancyliax"},
                 }
             )
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(changed_files=[], results=[])
+            )
             gw.run_agy = AsyncMock(  # type: ignore[method-assign]
-                return_value=worker.AgyResult(
-                    response=(
-                        "Opened Draft PR awaiting SSH keys.\n"
-                        "STATUS: PR_NEEDS_USER_ACTION\n"
-                        "PR_URL: https://github.com/stefancyliax/homelab/pull/58\n"
-                        "ENTROPY: 0/10 — Implemented, awaiting SSH keys\n"
-                        "RISK: 9/10 — Modifies common.nix\n"
-                        "SUMMARY: PR #58 braucht noch die SSH-Keys."
+                side_effect=[
+                    worker.AgyResult(
+                        response="STATUS: READY_FOR_IMPL\nENTROPY: 0/10 — Ready\nSUMMARY: Bereit.",
+                        conversation_id="conv-spec-55",
+                        status="SUCCESS",
+                        raw_stdout="",
                     ),
-                    conversation_id="conv-work-55",
-                    status="SUCCESS",
-                    raw_stdout="",
-                )
+                    worker.AgyResult(
+                        response=(
+                            "Opened Draft PR awaiting SSH keys.\n"
+                            "STATUS: PR_NEEDS_USER_ACTION\n"
+                            "PR_URL: https://github.com/stefancyliax/homelab/pull/58\n"
+                            "ENTROPY: 0/10 — Implemented, awaiting SSH keys\n"
+                            "RISK: 9/10 — Modifies common.nix\n"
+                            "SUMMARY: PR #58 braucht noch die SSH-Keys."
+                        ),
+                        conversation_id="conv-work-55",
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                    worker.AgyResult(
+                        response=_review_response(
+                            verdict="APPROVE",
+                            risk="9/10 — Modifies common.nix",
+                            summary_de="Review bestanden.",
+                        ),
+                        conversation_id=None,
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                ]
             )
 
             trig = worker.Trigger(
@@ -669,6 +1213,7 @@ class ProcessTriggerTests(unittest.TestCase):
             wt = Path(tmp) / "wt"
             wt.mkdir()
             gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-56-secret"))  # type: ignore[method-assign]
+            gw.gh_get = AsyncMock(return_value={"body": "**Entropy:** 0/10 — Ready"})  # type: ignore[method-assign]
             gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
                 return_value={
                     "number": 59,
@@ -677,22 +1222,46 @@ class ProcessTriggerTests(unittest.TestCase):
                     "title": "feat: add secret",
                     "html_url": "https://github.com/stefancyliax/homelab/pull/59",
                     "body": "**Entropy:** 0/10\n**Risk:** 4/10 — New secret",
+                    "head": {"sha": "sha59_secret"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "bot-stefancyliax"},
                 }
             )
+            gw.run_deterministic_checks = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.DeterministicCheckReport(changed_files=[], results=[])
+            )
             gw.run_agy = AsyncMock(  # type: ignore[method-assign]
-                return_value=worker.AgyResult(
-                    response=(
-                        "Draft PR opened.\n"
-                        "STATUS: PR_NEEDS_USER_ACTION\n"
-                        "PR_URL: https://github.com/stefancyliax/homelab/pull/59\n"
-                        "ENTROPY: 0/10 — Implemented, awaiting Agenix secret\n"
-                        "RISK: 4/10 — New secret\n"
-                        "SUMMARY: PR #59 wartet auf das Agenix-Secret."
+                side_effect=[
+                    worker.AgyResult(
+                        response="STATUS: READY_FOR_IMPL\nENTROPY: 0/10 — Ready\nSUMMARY: Bereit.",
+                        conversation_id="conv-spec-56",
+                        status="SUCCESS",
+                        raw_stdout="",
                     ),
-                    conversation_id="conv-work-56",
-                    status="SUCCESS",
-                    raw_stdout="",
-                )
+                    worker.AgyResult(
+                        response=(
+                            "Draft PR opened.\n"
+                            "STATUS: PR_NEEDS_USER_ACTION\n"
+                            "PR_URL: https://github.com/stefancyliax/homelab/pull/59\n"
+                            "ENTROPY: 0/10 — Implemented, awaiting Agenix secret\n"
+                            "RISK: 4/10 — New secret\n"
+                            "SUMMARY: PR #59 wartet auf das Agenix-Secret."
+                        ),
+                        conversation_id="conv-work-56",
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                    worker.AgyResult(
+                        response=_review_response(
+                            verdict="APPROVE",
+                            risk="4/10 — New secret",
+                            summary_de="Review bestanden.",
+                        ),
+                        conversation_id=None,
+                        status="SUCCESS",
+                        raw_stdout="",
+                    ),
+                ]
             )
 
             trig = worker.Trigger(
@@ -711,7 +1280,6 @@ class ProcessTriggerTests(unittest.TestCase):
             gw.convert_pr_to_draft.assert_not_awaited()
             gw.add_reaction.assert_any_await(trig, "+1")
             gw.send_matrix_message.assert_awaited_once()
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,25 +2,30 @@
 """GitHub issue-to-PR worker for Antigravity (agy) on agent-node.
 
 Polls `stefancyliax/homelab` (ETag-cached, no public ingress) for triggers strictly
-from `stefancyliax`:
-- Issues assigned to `bot-stefancyliax`: both the assignment event and every
-  subsequent comment by `stefancyliax` on the assigned issue trigger an issue +
-  Entropy update; open questions are asked in a GitHub comment (never Matrix),
-  and implementation + PR creation start once Entropy reaches 0/10 (Ready-for-Review
-  when complete, or Draft assigned to `stefancyliax` with a missing-items comment
-  when pre-merge repo additions are required).
-- Mentions of `@bot-stefancyliax` on unassigned issues: run strictly read-only
-  on `/home/kay/workspace/homelab` (via `bwrap`, no worktree or PR) to update
-  the issue body and Entropy value only.
-- PR conversation comments and inline review comments mentioning
-  `@bot-stefancyliax`: address review feedback in the PR worktree (open
-  questions are posted in a PR comment, never Matrix).
+from `stefancyliax` and orchestrates three specialized agents plus deterministic checks:
+- 1. Spec agent (`homelab-spec`, `bwrap` read-only, `bot-stefancyliax`): clarifies
+  requirements on unassigned `@bot-stefancyliax` mentions and assigned issues, updates
+  the issue body, and scores `Entropy` (0-10) until `0/10`.
+- 2. Implementation agent (`homelab-implement`, isolated Git worktree, `bot-stefancyliax`):
+  implements clarified issues (`Entropy: 0/10`), fixes deterministic check failures or
+  `REQUEST_CHANGES` review findings, handles PR comments (every comment on
+  `bot-stefancyliax` PRs without `@mention`; `@bot-stefancyliax` mentions on manual PRs),
+  and opens either a Ready-for-Review PR or a Draft PR assigned to `stefancyliax`
+  (`PR_NEEDS_USER_ACTION`) when pre-merge repo additions are required.
+- 3. Deterministic checks (`worker.py`): runs `./NixOS/check-nodes.sh` (for `NixOS/`
+  edits), `pytest`, `python3 -m py_compile`, and `bash -n`, feeding failures back to
+  Implementation within `MAX_FIX_LOOPS`.
+- 4. Review & Risk agent (`homelab-review-risk`, fresh `bwrap` read-only context,
+  `homelab-reviewer[bot]` GitHub App with automatic quota fallback): audits every new
+  commit (`pr.head.sha`) on open PRs, submits a native PR review (`APPROVE`,
+  `REQUEST_CHANGES`, or `COMMENT`), emits a `Review & Risk` GitHub Check Run with an
+  independent `Risk` score (0-10), and triggers up to `MAX_FIX_LOOPS` automatic fix
+  loops on `bot-stefancyliax` PRs before escalating to `@stefancyliax`.
 
-Posts Matrix notifications to the Homelab room via `@agy` only when a PR is
-opened/updated or on worker errors, tracks workflow progress with native GitHub
-issue states (`Draft` -> `Backlog` -> `Todo` -> `In progress` -> `In review` ->
-`Done` automatically on merge) instead of `agy:*` labels, and cleans up
-worktrees once PRs or issues are closed.
+Posts Matrix notifications to the Homelab room via `@agy` when a PR is opened,
+updated, escalated, or on worker errors. Tracks workflow progress with native GitHub
+issue states (`Draft` -> `Backlog` -> `Todo` -> `In progress` -> `In review` -> `Done`
+on merge) and cleans up worktrees once PRs or issues close.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ import asyncio
 import dataclasses
 import datetime as dt
 import html
+import importlib.util
 import json
 import logging
 import os
@@ -45,6 +51,11 @@ from typing import Any
 import httpx
 import yaml
 
+try:
+    import jwt
+except ModuleNotFoundError:  # pragma: no cover - optional outside NixOS Python env
+    jwt = None  # type: ignore[assignment]
+
 _SHARED_LIB = Path(__file__).resolve().parent.parent / "lib"
 if _SHARED_LIB.is_dir() and str(_SHARED_LIB) not in sys.path:
     sys.path.insert(0, str(_SHARED_LIB))
@@ -56,11 +67,19 @@ LOG = logging.getLogger("agy-github-worker")
 MAX_PROCESSED_TRIGGERS = 2000
 MAX_TRACKED_ITEMS = 500
 HOUSEKEEPING_INTERVAL_SECONDS = 3600
+CHECK_STEP_TIMEOUT_SECONDS = 900.0
+CHECK_OUTPUT_LIMIT = 4000
 STATUS_DRAFT = "Draft"
 STATUS_BACKLOG = "Backlog"
 STATUS_TODO = "Todo"
 STATUS_IN_PROGRESS = "In progress"
 STATUS_IN_REVIEW = "In review"
+CHECK_RUN_NAME = "Review & Risk"
+
+QUOTA_ERROR_RE = re.compile(
+    r"(?:\b429\b|quota|RESOURCE_EXHAUSTED|rate[\s_-]*limit|capacity|overloaded)",
+    re.IGNORECASE,
+)
 
 
 def parse_duration_seconds(value: str, default: float = 1200.0) -> float:
@@ -71,6 +90,10 @@ def parse_duration_seconds(value: str, default: float = 1200.0) -> float:
     unit = match.group(2)
     multiplier = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}[unit]
     return amount * multiplier
+
+
+def is_quota_or_capacity_error(message: str) -> bool:
+    return bool(message and QUOTA_ERROR_RE.search(message))
 
 
 def load_github_token(hosts_file: Path, bot_user: str) -> str:
@@ -149,7 +172,11 @@ class Config:
     worktrees_dir: Path
     poll_interval: float
     agy_bin: str
-    agy_model: str
+    agy_spec_model: str
+    agy_impl_model: str
+    agy_review_model: str
+    agy_review_fallback_model: str
+    max_fix_loops: int
     agy_timeout: str
     subprocess_timeout: float
     agy_project: str | None
@@ -157,6 +184,13 @@ class Config:
     matrix_access_token: str
     matrix_room_id: str
     bwrap_bin: str | None = None
+    gh_app_id: str | None = None
+    gh_app_private_key_file: Path | None = None
+    gh_app_installation_id: str | None = None
+
+    @property
+    def agy_model(self) -> str:
+        return self.agy_impl_model
 
     @property
     def repo_owner(self) -> str:
@@ -187,6 +221,34 @@ class Config:
         timeout_str = os.environ.get("AGY_TIMEOUT", "20m").strip() or "20m"
         project_raw = os.environ.get("AGY_PROJECT", "").strip()
 
+        legacy_model = os.environ.get("AGY_MODEL", "gemini-4-neon-high").strip() or "gemini-4-neon-high"
+        spec_model = os.environ.get("AGY_SPEC_MODEL", "").strip() or legacy_model
+        impl_model = os.environ.get("AGY_IMPL_MODEL", "").strip() or legacy_model
+        review_model = os.environ.get("AGY_REVIEW_MODEL", "claude-opus-5-5-high").strip() or "claude-opus-5-5-high"
+        review_fallback_model = (
+            os.environ.get("AGY_REVIEW_FALLBACK_MODEL", "gemini-4-neon-xhigh").strip()
+            or "gemini-4-neon-xhigh"
+        )
+        try:
+            max_fix_loops = max(0, int(os.environ.get("MAX_FIX_LOOPS", "3").strip() or "3"))
+        except ValueError:
+            max_fix_loops = 3
+
+        app_id = (
+            os.environ.get("GH_APP_REVIEWER_ID", "").strip()
+            or os.environ.get("GITHUB_APP_ID", "").strip()
+            or None
+        )
+        app_key_raw = (
+            os.environ.get("GH_APP_REVIEWER_PRIVATE_KEY_FILE", "").strip()
+            or os.environ.get("GITHUB_APP_PRIVATE_KEY_FILE", "").strip()
+        )
+        app_install_id = (
+            os.environ.get("GH_APP_REVIEWER_INSTALLATION_ID", "").strip()
+            or os.environ.get("GITHUB_APP_INSTALLATION_ID", "").strip()
+            or None
+        )
+
         return cls(
             github_repo=repo,
             github_token=gh_token,
@@ -197,7 +259,11 @@ class Config:
             worktrees_dir=state_dir / "worktrees",
             poll_interval=max(15.0, float(os.environ.get("POLL_INTERVAL", "60"))),
             agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
-            agy_model=os.environ.get("AGY_MODEL", "gemini-4-neon-high"),
+            agy_spec_model=spec_model,
+            agy_impl_model=impl_model,
+            agy_review_model=review_model,
+            agy_review_fallback_model=review_fallback_model,
+            max_fix_loops=max_fix_loops,
             agy_timeout=timeout_str,
             subprocess_timeout=parse_duration_seconds(timeout_str, default=1200.0) + 120.0,
             agy_project=project_raw or None,
@@ -205,7 +271,106 @@ class Config:
             matrix_access_token=matrix_token,
             matrix_room_id=matrix_room_id,
             bwrap_bin=os.environ.get("BWRAP_BIN", "").strip() or None,
+            gh_app_id=app_id,
+            gh_app_private_key_file=Path(app_key_raw) if app_key_raw else None,
+            gh_app_installation_id=app_install_id,
         )
+
+
+class GitHubAppAuth:
+    """Signs local GitHub App JWTs and exchanges them for 1-hour installation tokens."""
+
+    def __init__(
+        self,
+        app_id: str | None,
+        private_key_file: Path | None,
+        installation_id: str | None = None,
+    ) -> None:
+        self.app_id = app_id.strip() if app_id else None
+        self.private_key_file = private_key_file
+        self.installation_id = installation_id.strip() if installation_id else None
+        self._cached_token: str | None = None
+        self._token_expires_at: float = 0.0
+
+    def is_configured(self) -> bool:
+        return bool(
+            self.app_id
+            and self.private_key_file is not None
+            and self.private_key_file.is_file()
+        )
+
+    def build_jwt(self, now: float | None = None) -> str:
+        if not self.is_configured():
+            raise RuntimeError("GitHub App reviewer credentials are not configured")
+        if jwt is None:
+            raise RuntimeError("PyJWT is required for GitHub App authentication")
+        assert self.private_key_file is not None
+        assert self.app_id is not None
+
+        ts = int(now if now is not None else time.time())
+        private_key = self.private_key_file.read_text(encoding="utf-8")
+        payload = {
+            "iat": ts - 60,
+            "exp": ts + 540,
+            "iss": self.app_id,
+        }
+        encoded = jwt.encode(payload, private_key, algorithm="RS256")
+        if isinstance(encoded, bytes):
+            return encoded.decode("utf-8")
+        return str(encoded)
+
+    async def get_installation_token(
+        self,
+        http_client: httpx.AsyncClient,
+        repo: str,
+        *,
+        now: float | None = None,
+    ) -> str:
+        ts = now if now is not None else time.time()
+        if self._cached_token and ts < (self._token_expires_at - 120.0):
+            return self._cached_token
+
+        app_jwt = self.build_jwt(now=ts)
+        jwt_headers = {
+            "Authorization": f"Bearer {app_jwt}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+        if not self.installation_id:
+            inst_resp = await http_client.get(
+                f"/repos/{repo}/installation",
+                headers=jwt_headers,
+            )
+            inst_resp.raise_for_status()
+            inst_data = inst_resp.json()
+            inst_id = inst_data.get("id") if isinstance(inst_data, dict) else None
+            if not inst_id:
+                raise RuntimeError(f"Could not resolve GitHub App installation for {repo}")
+            self.installation_id = str(inst_id)
+
+        tok_resp = await http_client.post(
+            f"/app/installations/{self.installation_id}/access_tokens",
+            headers=jwt_headers,
+        )
+        tok_resp.raise_for_status()
+        tok_data = tok_resp.json()
+        token = str(tok_data.get("token") or "").strip() if isinstance(tok_data, dict) else ""
+        if not token:
+            raise RuntimeError("GitHub App installation token response missing 'token'")
+
+        expires_at_raw = tok_data.get("expires_at") if isinstance(tok_data, dict) else None
+        expires_ts = ts + 3600.0
+        if isinstance(expires_at_raw, str) and expires_at_raw:
+            try:
+                parsed = dt.datetime.fromisoformat(expires_at_raw.replace("Z", "+00:00"))
+                expires_ts = parsed.timestamp()
+            except ValueError:
+                pass
+
+        self._cached_token = token
+        self._token_expires_at = expires_ts
+        return token
 
 
 @dataclasses.dataclass
@@ -214,6 +379,52 @@ class AgyResult:
     conversation_id: str | None
     status: str | None
     raw_stdout: str
+
+
+@dataclasses.dataclass
+class CheckStepResult:
+    name: str
+    command: str
+    passed: bool
+    returncode: int
+    output: str
+
+
+@dataclasses.dataclass
+class DeterministicCheckReport:
+    changed_files: list[str]
+    results: list[CheckStepResult]
+
+    @property
+    def passed(self) -> bool:
+        return all(step.passed for step in self.results)
+
+    def format_markdown(self) -> str:
+        if not self.results:
+            return "No deterministic checks were required for the changed files."
+        lines: list[str] = []
+        for step in self.results:
+            icon = "PASS" if step.passed else "FAIL"
+            lines.append(f"- **{step.name}** (`{step.command}`): {icon} (exit {step.returncode})")
+            if not step.passed and step.output:
+                trimmed = step.output[-CHECK_OUTPUT_LIMIT:]
+                lines.append("```text")
+                lines.append(trimmed)
+                lines.append("```")
+        return "\n".join(lines)
+
+
+@dataclasses.dataclass
+class ReviewOutcome:
+    verdict: str  # APPROVE | REQUEST_CHANGES | COMMENT
+    risk: str
+    check_summary: str
+    summary_de: str
+    review_body: str
+    model_used: str
+    used_fallback: bool = False
+    fallback_from: str | None = None
+    fallback_reason: str | None = None
 
 
 def parse_agy_output(stdout: str) -> AgyResult:
@@ -275,6 +486,58 @@ def parse_footer_fields(text: str) -> dict[str, str]:
     return fields
 
 
+def extract_delimited_section(text: str, tag: str) -> str | None:
+    pattern = re.compile(
+        rf"<<<{re.escape(tag)}>>>\s*\n?(.*?)\n?\s*<<<END_{re.escape(tag)}>>>",
+        re.DOTALL,
+    )
+    match = pattern.search(text)
+    if match:
+        return match.group(1).strip()
+    return None
+
+
+def parse_review_output(
+    text: str,
+    *,
+    model_used: str,
+    used_fallback: bool = False,
+    fallback_from: str | None = None,
+    fallback_reason: str | None = None,
+) -> ReviewOutcome:
+    raw_verdict = (extract_delimited_section(text, "VERDICT") or "").strip().upper()
+    if raw_verdict not in {"APPROVE", "REQUEST_CHANGES", "COMMENT"}:
+        verdict_match = re.search(r"\b(APPROVE|REQUEST_CHANGES|COMMENT)\b", raw_verdict)
+        raw_verdict = verdict_match.group(1) if verdict_match else "COMMENT"
+
+    review_body = extract_delimited_section(text, "REVIEW_BODY") or text.strip()
+    risk = (
+        extract_delimited_section(text, "RISK")
+        or extract_metric_from_body(review_body, "Risk")
+        or "5/10 — Review did not return an explicit Risk score"
+    )
+    check_summary = (
+        extract_delimited_section(text, "CHECK_SUMMARY")
+        or f"Review & Risk completed with verdict `{raw_verdict}` and Risk `{risk}`."
+    )
+    summary_de = (
+        extract_delimited_section(text, "SUMMARY_DE")
+        or f"Review & Risk abgeschlossen ({raw_verdict}, Risk: {risk})."
+    )
+
+    return ReviewOutcome(
+        verdict=raw_verdict,
+        risk=risk,
+        check_summary=check_summary,
+        summary_de=summary_de,
+        review_body=review_body,
+        model_used=model_used,
+        used_fallback=used_fallback,
+        fallback_from=fallback_from,
+        fallback_reason=fallback_reason,
+    )
+
+
 def extract_metric_from_body(body: str, metric: str) -> str | None:
     if not body:
         return None
@@ -309,12 +572,13 @@ def get_issue_status_name(issue_obj: dict[str, Any] | None) -> str | None:
 @dataclasses.dataclass
 class Trigger:
     trigger_id: str
-    kind: str  # issue_assigned | issue_assigned_comment | issue_mention_update | pr_comment | pr_review_comment
+    kind: str  # issue_assigned | issue_assigned_comment | issue_mention_update | pr_comment | pr_review_comment | pr_commit_review
     number: int  # issue or PR number
     is_pr: bool
     title: str
     html_url: str
     is_assigned: bool = False
+    is_bot_pr: bool = False
     current_status: str | None = None
     comment_id: int | None = None
     comment_body: str | None = None
@@ -322,6 +586,8 @@ class Trigger:
     review_path: str | None = None
     review_line: int | None = None
     review_diff_hunk: str | None = None
+    head_sha: str | None = None
+    head_ref: str | None = None
 
 
 class StateStore:
@@ -388,14 +654,23 @@ class StateStore:
             self.processed_triggers.append(trigger_id)
             self._processed_set.add(trigger_id)
 
+    def peek_item_for_pr(self, pr_number: int) -> dict[str, Any] | None:
+        linked_issue = self.pr_to_issue.get(str(pr_number))
+        if linked_issue is not None and f"issue:{linked_issue}" in self.items:
+            return self.items[f"issue:{linked_issue}"]
+        return self.items.get(f"pr:{pr_number}")
+
+    def get_item_for_pr(self, pr_number: int) -> tuple[str, dict[str, Any]]:
+        linked_issue = self.pr_to_issue.get(str(pr_number))
+        if linked_issue is not None and f"issue:{linked_issue}" in self.items:
+            key = f"issue:{linked_issue}"
+            return key, self.items[key]
+        key = f"pr:{pr_number}"
+        return key, self.items.setdefault(key, {"pr_number": pr_number})
+
     def get_item_for_trigger(self, trigger: Trigger) -> tuple[str, dict[str, Any]]:
         if trigger.is_pr:
-            linked_issue = self.pr_to_issue.get(str(trigger.number))
-            if linked_issue is not None and f"issue:{linked_issue}" in self.items:
-                key = f"issue:{linked_issue}"
-                return key, self.items[key]
-            key = f"pr:{trigger.number}"
-            return key, self.items.setdefault(key, {"pr_number": trigger.number})
+            return self.get_item_for_pr(trigger.number)
         key = f"issue:{trigger.number}"
         return key, self.items.setdefault(key, {"issue_number": trigger.number})
 
@@ -407,9 +682,16 @@ class GitHubWorker:
         self.queue: asyncio.Queue[Trigger] = asyncio.Queue()
         self.enqueued_ids: set[str] = set()
         self.processing_issues: set[int] = set()
+        self.processing_prs: set[int] = set()
         self.etags: dict[str, str] = {}
         self.git_lock = asyncio.Lock()
         self.stop_event = asyncio.Event()
+
+        self.app_auth = GitHubAppAuth(
+            app_id=config.gh_app_id,
+            private_key_file=config.gh_app_private_key_file,
+            installation_id=config.gh_app_installation_id,
+        )
 
         self.gh_http = httpx.AsyncClient(
             base_url="https://api.github.com",
@@ -464,6 +746,8 @@ class GitHubWorker:
             LOG.warning("Failed to send Matrix notification: %s", exc)
 
     async def add_reaction(self, trigger: Trigger, content: str) -> None:
+        if trigger.kind == "pr_commit_review":
+            return
         if trigger.comment_id is not None:
             if trigger.kind == "pr_review_comment":
                 path = self._repo_path(f"/pulls/comments/{trigger.comment_id}/reactions")
@@ -542,6 +826,92 @@ class GitHubWorker:
         except Exception as exc:
             LOG.warning("convert_pr_to_draft(%s) failed: %s", node_id, exc)
 
+    async def submit_pr_review(
+        self,
+        pr_number: int,
+        commit_sha: str,
+        event: str,
+        body: str,
+    ) -> dict[str, Any] | None:
+        """Submit a native GitHub PR review as `homelab-reviewer[bot]` (or fallback COMMENT)."""
+        if self.app_auth.is_configured():
+            token = await self.app_auth.get_installation_token(self.gh_http, self.config.github_repo)
+            resp = await self.gh_http.post(
+                self._repo_path(f"/pulls/{pr_number}/reviews"),
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "commit_id": commit_sha,
+                    "event": event,
+                    "body": body,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+
+        LOG.warning(
+            "homelab-reviewer GitHub App is not provisioned yet; posting COMMENT review on PR #%d as %s",
+            pr_number,
+            self.config.bot_user,
+        )
+        fallback_note = (
+            f"> **Notice:** `homelab-reviewer[bot]` is not provisioned yet (`GH_APP_REVIEWER_ID` / "
+            f"`gh-app-reviewer.age`). Posted as `COMMENT` via `{self.config.bot_user}` "
+            f"(evaluated verdict: `{event}`).\n\n"
+        )
+        resp = await self.gh_http.post(
+            self._repo_path(f"/pulls/{pr_number}/reviews"),
+            json={
+                "commit_id": commit_sha,
+                "event": "COMMENT",
+                "body": fallback_note + body,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+
+    async def create_check_run(
+        self,
+        head_sha: str,
+        *,
+        conclusion: str,
+        title: str,
+        summary: str,
+        text: str,
+        name: str = CHECK_RUN_NAME,
+    ) -> dict[str, Any] | None:
+        """Emit a GitHub Check Run (`Review & Risk`) via `homelab-reviewer[bot]`."""
+        if not self.app_auth.is_configured():
+            LOG.warning(
+                "Skipping Check Run %r on %s: homelab-reviewer GitHub App is not provisioned yet",
+                name,
+                head_sha[:8],
+            )
+            return None
+
+        token = await self.app_auth.get_installation_token(self.gh_http, self.config.github_repo)
+        completed_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        resp = await self.gh_http.post(
+            self._repo_path("/check-runs"),
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "name": name,
+                "head_sha": head_sha,
+                "status": "completed",
+                "conclusion": conclusion,
+                "completed_at": completed_at,
+                "output": {
+                    "title": title[:255],
+                    "summary": summary[:65535],
+                    "text": text[:65535],
+                },
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+
     async def find_open_pr_for_branch(self, branch: str) -> dict[str, Any] | None:
         data = await self.gh_get(
             self._repo_path("/pulls"),
@@ -551,23 +921,37 @@ class GitHubWorker:
             return data[0]
         return None
 
-    async def run_git(self, cwd: Path, *args: str, check: bool = True) -> tuple[int, str, str]:
+    async def run_subprocess(
+        self,
+        cmd: list[str],
+        *,
+        cwd: Path,
+        timeout: float = CHECK_STEP_TIMEOUT_SECONDS,
+    ) -> tuple[int, str, str]:
         env = os.environ.copy()
-        env["PATH"] = f"/run/current-system/sw/bin:{env.get('PATH', '')}"
+        env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
         proc = await asyncio.create_subprocess_exec(
-            "git",
-            *args,
+            *cmd,
             cwd=str(cwd),
             env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out_b, err_b = await proc.communicate()
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            return 124, "", f"Command timed out after {timeout:.0f}s: {' '.join(cmd)}"
         out = out_b.decode("utf-8", errors="replace").strip()
         err = err_b.decode("utf-8", errors="replace").strip()
-        if check and proc.returncode != 0:
-            raise RuntimeError(f"git {' '.join(args)} failed ({proc.returncode}): {err or out}")
         return proc.returncode or 0, out, err
+
+    async def run_git(self, cwd: Path, *args: str, check: bool = True) -> tuple[int, str, str]:
+        rc, out, err = await self.run_subprocess(["git", *args], cwd=cwd, timeout=180.0)
+        if check and rc != 0:
+            raise RuntimeError(f"git {' '.join(args)} failed ({rc}): {err or out}")
+        return rc, out, err
 
     async def ensure_worktree(self, trigger: Trigger, item: dict[str, Any]) -> tuple[Path, str]:
         self.config.worktrees_dir.mkdir(parents=True, exist_ok=True)
@@ -578,10 +962,12 @@ class GitHubWorker:
             existing_branch = item.get("branch")
 
             if trigger.is_pr:
-                pr_data = await self.gh_get(self._repo_path(f"/pulls/{trigger.number}"))
-                if not isinstance(pr_data, dict):
-                    raise RuntimeError(f"Could not fetch PR #{trigger.number}")
-                head_ref = str(pr_data["head"]["ref"])
+                head_ref = trigger.head_ref
+                if not head_ref:
+                    pr_data = await self.gh_get(self._repo_path(f"/pulls/{trigger.number}"))
+                    if not isinstance(pr_data, dict):
+                        raise RuntimeError(f"Could not fetch PR #{trigger.number}")
+                    head_ref = str(pr_data["head"]["ref"])
                 wt_path = (
                     Path(existing_wt_str)
                     if existing_wt_str
@@ -594,7 +980,7 @@ class GitHubWorker:
                         if not status:
                             await self.run_git(wt_path, "fetch", "origin", head_ref, check=False)
                             await self.run_git(
-                                wt_path, "merge", "--ff-only", f"origin/{head_ref}", check=False
+                                wt_path, "reset", "--hard", f"origin/{head_ref}", check=False
                             )
                         return wt_path, head_ref
                 if wt_path.exists():
@@ -663,7 +1049,7 @@ class GitHubWorker:
             return wt_path, branch
 
     async def refresh_repo_readonly_safe(self) -> None:
-        """Fast-forward the clean main checkout so read-only issue updates see latest docs."""
+        """Fast-forward the clean main checkout so read-only Spec runs see latest docs."""
         async with self.git_lock:
             rc, branch, _ = await self.run_git(
                 self.config.repo_dir, "rev-parse", "--abbrev-ref", "HEAD", check=False
@@ -680,57 +1066,205 @@ class GitHubWorker:
                 self.config.repo_dir, "merge", "--ff-only", "origin/main", check=False
             )
 
-    def build_prompt(
+    async def get_changed_files(self, workdir: Path, base_ref: str = "origin/main") -> list[str]:
+        files: set[str] = set()
+        rc, out, _ = await self.run_git(workdir, "diff", "--name-only", f"{base_ref}...HEAD", check=False)
+        if rc != 0:
+            _, out, _ = await self.run_git(workdir, "diff", "--name-only", base_ref, check=False)
+        for line in out.splitlines():
+            p = line.strip()
+            if p:
+                files.add(p)
+
+        _, status_out, _ = await self.run_git(workdir, "status", "--porcelain", check=False)
+        for line in status_out.splitlines():
+            if len(line) >= 4:
+                path_part = line[3:].strip()
+                if " -> " in path_part:
+                    path_part = path_part.split(" -> ", 1)[1].strip()
+                if path_part:
+                    files.add(path_part)
+        return sorted(files)
+
+    async def run_deterministic_checks(
+        self,
+        workdir: Path,
+        *,
+        base_ref: str = "origin/main",
+        enforce_workflow_guard: bool = True,
+    ) -> DeterministicCheckReport:
+        """Run deterministic validation checks directly without an LLM testing agent."""
+        changed_files = await self.get_changed_files(workdir, base_ref=base_ref)
+        results: list[CheckStepResult] = []
+
+        if enforce_workflow_guard:
+            workflow_edits = [f for f in changed_files if f.startswith(".github/workflows/")]
+            if workflow_edits:
+                results.append(
+                    CheckStepResult(
+                        name="workflow-guard",
+                        command="git diff .github/workflows/",
+                        passed=False,
+                        returncode=1,
+                        output=f"Disallowed workflow modifications: {', '.join(workflow_edits)}",
+                    )
+                )
+
+        if any(f.startswith("NixOS/") for f in changed_files) and (workdir / "NixOS" / "check-nodes.sh").is_file():
+            rc, out, err = await self.run_subprocess(
+                ["bash", "./NixOS/check-nodes.sh"],
+                cwd=workdir,
+                timeout=CHECK_STEP_TIMEOUT_SECONDS,
+            )
+            combined = "\n".join(part for part in (out, err) if part)
+            results.append(
+                CheckStepResult(
+                    name="NixOS/check-nodes.sh",
+                    command="bash ./NixOS/check-nodes.sh",
+                    passed=(rc == 0),
+                    returncode=rc,
+                    output=combined,
+                )
+            )
+
+        py_files = [f for f in changed_files if f.endswith(".py") and (workdir / f).is_file()]
+        if py_files:
+            cmd = [sys.executable, "-m", "py_compile", *py_files]
+            rc, out, err = await self.run_subprocess(cmd, cwd=workdir, timeout=120.0)
+            combined = "\n".join(part for part in (out, err) if part)
+            results.append(
+                CheckStepResult(
+                    name="python3 -m py_compile",
+                    command=f"python3 -m py_compile {' '.join(py_files)}",
+                    passed=(rc == 0),
+                    returncode=rc,
+                    output=combined,
+                )
+            )
+
+        sh_files = [f for f in changed_files if f.endswith(".sh") and (workdir / f).is_file()]
+        for sh_file in sh_files:
+            rc, out, err = await self.run_subprocess(["bash", "-n", sh_file], cwd=workdir, timeout=60.0)
+            combined = "\n".join(part for part in (out, err) if part)
+            results.append(
+                CheckStepResult(
+                    name=f"bash -n {sh_file}",
+                    command=f"bash -n {sh_file}",
+                    passed=(rc == 0),
+                    returncode=rc,
+                    output=combined,
+                )
+            )
+
+        if py_files:
+            test_files: set[str] = set()
+            for py_rel in py_files:
+                py_path = workdir / py_rel
+                parent = py_path.parent
+                for pattern in ("test_*.py", "*_test.py"):
+                    for candidate in parent.glob(pattern):
+                        test_files.add(str(candidate.relative_to(workdir)))
+                if py_rel.startswith("NixOS/modules/lib/"):
+                    modules_dir = workdir / "NixOS" / "modules"
+                    if modules_dir.is_dir():
+                        for candidate in modules_dir.rglob("test_*.py"):
+                            test_files.add(str(candidate.relative_to(workdir)))
+
+            sorted_tests = sorted(test_files)
+            if sorted_tests:
+                has_pytest = importlib.util.find_spec("pytest") is not None
+                if has_pytest:
+                    cmd = [sys.executable, "-m", "pytest", "-q", *sorted_tests]
+                    step_name = "pytest"
+                    cmd_str = f"pytest -q {' '.join(sorted_tests)}"
+                else:
+                    cmd = [sys.executable, "-m", "unittest", *sorted_tests]
+                    step_name = "unittest"
+                    cmd_str = f"python3 -m unittest {' '.join(sorted_tests)}"
+                rc, out, err = await self.run_subprocess(cmd, cwd=workdir, timeout=300.0)
+                combined = "\n".join(part for part in (out, err) if part)
+                results.append(
+                    CheckStepResult(
+                        name=step_name,
+                        command=cmd_str,
+                        passed=(rc == 0),
+                        returncode=rc,
+                        output=combined,
+                    )
+                )
+
+        return DeterministicCheckReport(changed_files=changed_files, results=results)
+
+    def build_spec_prompt(
+        self,
+        trigger: Trigger,
+        workdir: Path,
+        *,
+        is_followup: bool,
+    ) -> str:
+        is_mention_only = trigger.kind == "issue_mention_update"
+        lines: list[str] = []
+        if is_followup:
+            mode_desc = "mention-only refinement" if is_mention_only else "assigned issue spec"
+            lines.append(
+                f"Follow-up Spec stage ({mode_desc}, read-only via bwrap) for Issue #{trigger.number}:"
+            )
+        else:
+            mode_label = "issue_mention_update" if is_mention_only else "assigned issue spec"
+            lines.append(
+                f"Use the `homelab-spec` skill in `{mode_label}` mode "
+                "(strictly read-only on the repository via `bwrap`)."
+            )
+            lines.append("")
+            lines.append(f"- Repository: `{self.config.github_repo}`")
+            lines.append(f"- Read-only repo path (cwd): `{workdir}`")
+            lines.append(f"- Trigger: `{trigger.kind}` by `@{self.config.allowed_actor}`")
+        lines.append(f"- Target Issue: #{trigger.number} — {trigger.title} ({trigger.html_url})")
+        if trigger.comment_body:
+            lines.append("")
+            lines.append(f"Triggering comment from @{self.config.allowed_actor}:")
+            lines.append(trigger.comment_body)
+        lines.append("")
+        if is_mention_only:
+            lines.append(
+                "STRICT RULES: Stay read-only. Never edit repository files, create branches, or open PRs, "
+                "even if Entropy reaches `0/10`. Read the full issue, all comments, and relevant `docs/` and configs. "
+                "Update the issue body via `gh issue edit` in pragmatic ASD-STE100 English and recalculate "
+                "`**Entropy:** <0-10>/10 — <rationale in English>`. Post a concise ASD-STE100 English comment "
+                "summarizing the update plus numbered open questions (or confirm Entropy is `0/10` and ready to assign "
+                "`bot-stefancyliax`). End with `STATUS: ISSUE_UPDATED`, `ENTROPY: ...`, and concise German `SUMMARY: ...`."
+            )
+        else:
+            lines.append(
+                "STRICT RULES: Stay read-only. Never edit repository files, create branches, or open PRs here — "
+                "`worker.py` will run the Implementation agent automatically once Entropy reaches `0/10`. "
+                "Read the full issue, all comments, and relevant `docs/` and configs. Update the issue body via "
+                "`gh issue edit` in pragmatic ASD-STE100 English to integrate all answers and recalculate "
+                "`**Entropy:** <0-10>/10 — <rationale in English>`. "
+                "If ANY open question remains (`Entropy > 0`), post concise numbered clarifying questions in "
+                "ASD-STE100 English on the issue (noting `@stefancyliax` can reply directly while `bot-stefancyliax` "
+                "is assigned) and finish with `STATUS: NEEDS_CLARIFICATION`. "
+                "If `Entropy` is `0/10` (all questions clarified), finish immediately with `STATUS: READY_FOR_IMPL`. "
+                "End with `STATUS: ...`, `ENTROPY: ...`, and concise German `SUMMARY: ...`."
+            )
+        return "\n".join(lines)
+
+    def build_impl_prompt(
         self,
         trigger: Trigger,
         workdir: Path,
         branch: str | None,
         item: dict[str, Any],
-        is_followup: bool,
+        *,
+        mode: str,
+        feedback: str | None = None,
+        is_followup: bool = False,
     ) -> str:
         lines: list[str] = []
-
-        if trigger.kind == "issue_mention_update":
-            if is_followup:
-                lines.append(
-                    f"Follow-up `@bot-stefancyliax` mention on unassigned Issue #{trigger.number} "
-                    f"(Issue Refinement Only — read-only on repo):"
-                )
-            else:
-                lines.append(
-                    "Use the `homelab-issue-to-pr` skill in **Issue Refinement Only** mode "
-                    "(read-only on the repository — `bot-stefancyliax` is mentioned, NOT assigned)."
-                )
-                lines.append("")
-                lines.append(f"- Repository: `{self.config.github_repo}`")
-                lines.append(f"- Read-only repo path (cwd): `{workdir}`")
-                lines.append(f"- Trigger: `{trigger.kind}` by `@{self.config.allowed_actor}`")
-            lines.append(f"- Target Issue: #{trigger.number} — {trigger.title} ({trigger.html_url})")
-            if trigger.comment_body:
-                lines.append("")
-                lines.append(f"Triggering comment from @{self.config.allowed_actor}:")
-                lines.append(trigger.comment_body)
-            lines.append("")
-            lines.append(
-                "STRICT RULES FOR MENTION-ONLY ISSUE UPDATE: "
-                "Do NOT edit any repository files, do NOT create a branch, and do NOT start implementation or create a PR — "
-                "even if Entropy reaches 0/10! Implementation ONLY starts when `bot-stefancyliax` is assigned to the issue. "
-                "Read the full issue + all comments and relevant `docs/` / configs, update the issue body via `gh issue edit` "
-                "in pragmatic ASD-STE100 English to incorporate the new input and recalculate "
-                "`**Entropy:** <0-10>/10 — <rationale in English>`, and post a concise ASD-STE100 English comment on the issue "
-                "summarizing the update plus any remaining numbered open questions "
-                "(or confirming Entropy is now `0/10` and ready to assign `bot-stefancyliax` to start implementation). "
-                "End your final reply with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer using "
-                "`STATUS: ISSUE_UPDATED`, `PR_URL: NONE`, and `RISK: N/A` (write SUMMARY in concise German using short active "
-                "sentences, one idea per sentence, and consistent homelab terms)."
-            )
-            return "\n".join(lines)
-
-        if is_followup:
-            lines.append(f"Follow-up trigger from GitHub ({trigger.kind}) for #{trigger.number}:")
+        if is_followup and mode in {"pr_comment", "pr_review_comment", "check_fix", "review_fix"}:
+            lines.append(f"Follow-up Implementation stage (`{mode}`) in worktree `{workdir}`:")
         else:
-            mode_label = "PR Follow-up" if trigger.is_pr else "Assigned Issue"
-            lines.append(f"Use the `homelab-issue-to-pr` skill in this worktree ({mode_label} mode).")
+            lines.append(f"Use the `homelab-implement` skill in this worktree (`{mode}` mode).")
             lines.append("")
             lines.append(f"- Repository: `{self.config.github_repo}`")
             lines.append(f"- Worktree path (cwd): `{workdir}`")
@@ -747,7 +1281,7 @@ class GitHubWorker:
             if item.get("pr_number"):
                 lines.append(f"- Existing PR: #{item['pr_number']}")
 
-        if trigger.comment_body:
+        if mode in {"pr_comment", "pr_review_comment"} and trigger.comment_body:
             lines.append("")
             lines.append(f"Triggering comment from @{self.config.allowed_actor}:")
             if trigger.review_path:
@@ -759,43 +1293,68 @@ class GitHubWorker:
                 lines.append("```")
             lines.append(trigger.comment_body)
 
+        if feedback:
+            lines.append("")
+            if mode == "check_fix":
+                lines.append("Deterministic checks failed in this worktree. Fix every error below, commit, and push:")
+            else:
+                lines.append("Review & Risk (`homelab-reviewer[bot]`) requested changes. Fix every blocking issue below, commit, push, and reply briefly on the PR:")
+            lines.append(feedback)
+
         lines.append("")
-        if trigger.is_pr:
-            lines.append(
-                "Remember: stay strictly inside this worktree, write all GitHub PRs/comments/metrics and new docs in "
-                "pragmatic ASD-STE100 English (no bulk rewrites of untouched doc sections). "
-                "If the PR feedback has ambiguities or open questions, do NOT guess — post concise numbered clarifying "
-                "questions in ASD-STE100 English as a GitHub comment on the PR and finish with `STATUS: NEEDS_CLARIFICATION`. "
-                "Otherwise implement the requested changes, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, "
-                "update `Risk` (0-10) and `Entropy: 0/10` on the PR, and post a concise reply comment on the PR. "
-                "If pre-merge repo additions that only `@stefancyliax` can commit are still missing (for example `Agenix` "
-                "secrets, SSH keys, or `.github/workflows/*` edits), keep the PR as Draft assigned to `stefancyliax` "
-                "(never `bot-stefancyliax`), state what is still missing in the PR comment, and finish with "
-                "`STATUS: PR_NEEDS_USER_ACTION`. Otherwise mark a Draft PR Ready for Review if applicable and finish with "
-                "`STATUS: PR_UPDATED` (write SUMMARY in concise German using short active sentences, one idea per sentence, "
-                "and consistent homelab terms)."
-            )
-        else:
-            lines.append(
-                "Remember: stay strictly inside this worktree and write all GitHub issue/PR updates, comments, metrics, "
-                "and new docs in pragmatic ASD-STE100 English (no bulk rewrites of untouched doc sections). "
-                "First, ALWAYS update the issue body via `gh issue edit` to integrate any new details/answers from comments "
-                "and recalculate `**Entropy:** <0-10>/10 — <rationale in English>`. "
-                "STRICT ENTROPY GATE: ALL open questions MUST be clarified in the issue before implementation starts. "
-                "If ANY open questions remain (`Entropy > 0`), do NOT implement and do NOT create a PR — post concise numbered "
-                "clarifying questions in ASD-STE100 English as a comment on the issue (noting `@stefancyliax` can simply reply in "
-                "a comment on the issue while `bot-stefancyliax` is assigned) and finish with `STATUS: NEEDS_CLARIFICATION`, "
-                "`PR_URL: NONE`, `RISK: N/A`. "
-                "Once `Entropy` reaches `0/10` (all open questions clarified), immediately implement the changes in this worktree, "
-                "update `docs/` and `README.md`, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, commit & push, "
-                "keep issue `Entropy` at `0/10`, and include `Risk` (0-10) on the PR. "
-                "If the PR is missing repo-side files that only `@stefancyliax` can add before merge (such as `Agenix` `.age` "
-                "secrets, SSH keys, hardware configs, or `.github/workflows/*` edits), open it as a Draft PR (`--draft`), "
-                "assign it to `stefancyliax` (never `bot-stefancyliax`), post a clear PR comment listing what is missing and "
-                "the exact steps to commit and push to the PR branch, and end with `STATUS: PR_NEEDS_USER_ACTION`. "
-                "Otherwise open a Ready-for-Review PR and end with `STATUS: PR_OPENED` "
-                "(write SUMMARY in concise German using short active sentences, one idea per sentence, and consistent homelab terms)."
-            )
+        lines.append(
+            "Remember: stay strictly inside this worktree, never modify `.github/workflows/*`, never commit to `main`, "
+            "update relevant `docs/` and `README.md` tasks, and follow pragmatic ASD-STE100 English for new docs, PRs, "
+            "and comments (no bulk rewrites of untouched sections). Commit with Conventional Commits and push with "
+            "`git push -u origin HEAD`. For new issues, update the issue `**Entropy:**` line with the PR number. "
+            "If pre-merge repo additions that only `@stefancyliax` can commit are missing (such as `Agenix` `.age` "
+            "secrets, SSH keys, hardware configs, or `.github/workflows/*` edits), open or keep a Draft PR (`--draft`), "
+            "assign it to `stefancyliax` (never `bot-stefancyliax`), post a clear PR comment listing what is missing "
+            "and the exact steps to commit and push to the PR branch, and return `STATUS: PR_NEEDS_USER_ACTION`. "
+            "Otherwise open a Ready-for-Review PR (`Closes #<n>`) or mark a Draft PR Ready for Review once complete. "
+            "`worker.py` runs deterministic checks and the independent Review & Risk agent automatically after you "
+            "finish. End with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (SUMMARY in concise German)."
+        )
+        return "\n".join(lines)
+
+    def build_review_prompt(
+        self,
+        workdir: Path,
+        pr_obj: dict[str, Any],
+        check_report: DeterministicCheckReport,
+        linked_issue: int | None,
+    ) -> str:
+        pr_num = pr_obj.get("number")
+        pr_title = pr_obj.get("title") or ""
+        pr_url = pr_obj.get("html_url") or ""
+        pr_author = (pr_obj.get("user") or {}).get("login") or "unknown"
+        head_sha = (pr_obj.get("head") or {}).get("sha") or ""
+        base_ref = (pr_obj.get("base") or {}).get("ref") or "main"
+
+        lines = [
+            "Use the `homelab-review-risk` skill in this read-only worktree (enforced by `bwrap`).",
+            "",
+            f"- Repository: `{self.config.github_repo}`",
+            f"- Read-only worktree path (cwd): `{workdir}`",
+            f"- Pull Request: #{pr_num} — {pr_title} ({pr_url})",
+            f"- PR Author: `{pr_author}`",
+            f"- Head SHA: `{head_sha}` (base: `origin/{base_ref}`)",
+        ]
+        if linked_issue is not None:
+            lines.append(f"- Linked Issue: #{linked_issue}")
+        lines.extend(
+            [
+                "",
+                "## Deterministic Checks Summary (already executed by `worker.py`)",
+                check_report.format_markdown(),
+                "",
+                "Audit `git diff origin/main...HEAD` and changed files against `.agents/rules/guide.md`, "
+                "ASD-STE100 writing rules, security boundaries, and NixOS or Compose conventions. "
+                "Do NOT edit files and do NOT submit the GitHub PR review or Check Run directly — "
+                "return the exact delimited sections (`<<<VERDICT>>>`, `<<<RISK>>>`, `<<<CHECK_SUMMARY>>>`, "
+                "`<<<SUMMARY_DE>>>`, `<<<REVIEW_BODY>>>`) so `worker.py` publishes them through `homelab-reviewer[bot]`.",
+            ]
+        )
         return "\n".join(lines)
 
     def build_agy_command(
@@ -804,15 +1363,17 @@ class GitHubWorker:
         prompt: str,
         conversation_id: str | None,
         *,
+        model: str | None = None,
         read_only_dirs: tuple[Path, ...] = (),
     ) -> list[str]:
+        selected_model = model or self.config.agy_impl_model
         agy_cmd = [self.config.agy_bin]
         if self.config.agy_project:
             agy_cmd.extend(["--project", self.config.agy_project])
         agy_cmd.extend(
             [
                 "--model",
-                self.config.agy_model,
+                selected_model,
                 "--dangerously-skip-permissions",
                 "--print-timeout",
                 self.config.agy_timeout,
@@ -830,7 +1391,7 @@ class GitHubWorker:
         bwrap_bin = self.config.bwrap_bin or shutil.which("bwrap")
         if not bwrap_bin:
             raise RuntimeError(
-                "Read-only issue update requires bwrap, but BWRAP_BIN is not configured or found in PATH"
+                "Read-only agent execution requires bwrap, but BWRAP_BIN is not configured or found in PATH"
             )
 
         cmd = [bwrap_bin, "--dev-bind", "/", "/"]
@@ -846,10 +1407,16 @@ class GitHubWorker:
         prompt: str,
         conversation_id: str | None,
         *,
+        model: str | None = None,
         read_only_dirs: tuple[Path, ...] = (),
     ) -> AgyResult:
+        selected_model = model or self.config.agy_impl_model
         cmd = self.build_agy_command(
-            workdir, prompt, conversation_id, read_only_dirs=read_only_dirs
+            workdir,
+            prompt,
+            conversation_id,
+            model=selected_model,
+            read_only_dirs=read_only_dirs,
         )
 
         env = os.environ.copy()
@@ -858,7 +1425,7 @@ class GitHubWorker:
         LOG.info(
             "Running agy (cwd=%s, model=%s, resume=%s, readonly=%s)",
             workdir,
-            self.config.agy_model,
+            selected_model,
             conversation_id or "new",
             bool(read_only_dirs),
         )
@@ -890,22 +1457,23 @@ class GitHubWorker:
             raise RuntimeError(f"agy returned status {result.status}: {result.response[:500]}")
         return result
 
-    async def _run_agy_with_fallback(
+    async def _run_stage_with_resume_fallback(
         self,
-        trigger: Trigger,
-        workdir: Path,
-        branch: str | None,
-        item: dict[str, Any],
-        existing_conv_id: str | None,
         *,
+        workdir: Path,
+        model: str,
+        existing_conv_id: str | None,
+        prompt_builder: Any,
         read_only_dirs: tuple[Path, ...] = (),
     ) -> AgyResult:
-        prompt = self.build_prompt(
-            trigger, workdir, branch, item, is_followup=existing_conv_id is not None
-        )
+        prompt = prompt_builder(existing_conv_id is not None)
         try:
             return await self.run_agy(
-                workdir, prompt, existing_conv_id, read_only_dirs=read_only_dirs
+                workdir,
+                prompt,
+                existing_conv_id,
+                model=model,
+                read_only_dirs=read_only_dirs,
             )
         except RuntimeError as exc:
             if existing_conv_id is not None:
@@ -914,17 +1482,454 @@ class GitHubWorker:
                     existing_conv_id,
                     exc,
                 )
-                fresh_prompt = self.build_prompt(
-                    trigger, workdir, branch, item, is_followup=False
-                )
+                fresh_prompt = prompt_builder(False)
                 return await self.run_agy(
-                    workdir, fresh_prompt, None, read_only_dirs=read_only_dirs
+                    workdir,
+                    fresh_prompt,
+                    None,
+                    model=model,
+                    read_only_dirs=read_only_dirs,
                 )
             raise
 
+    async def run_review_stage(
+        self,
+        *,
+        workdir: Path,
+        pr_obj: dict[str, Any],
+        check_report: DeterministicCheckReport,
+        linked_issue: int | None,
+    ) -> ReviewOutcome:
+        """Run Review & Risk in a fresh bwrap read-only session with automatic quota fallback."""
+        prompt = self.build_review_prompt(workdir, pr_obj, check_report, linked_issue)
+        primary_model = self.config.agy_review_model
+        fallback_model = self.config.agy_review_fallback_model
+
+        model_used = primary_model
+        used_fallback = False
+        fallback_reason: str | None = None
+
+        try:
+            result = await self.run_agy(
+                workdir,
+                prompt,
+                None,
+                model=primary_model,
+                read_only_dirs=(workdir,),
+            )
+        except RuntimeError as exc:
+            err_msg = str(exc)
+            if (
+                is_quota_or_capacity_error(err_msg)
+                and fallback_model
+                and fallback_model != primary_model
+            ):
+                LOG.warning(
+                    "Review & Risk hit quota/capacity on %s (%s); retrying once with fallback model %s",
+                    primary_model,
+                    err_msg[:200],
+                    fallback_model,
+                )
+                model_used = fallback_model
+                used_fallback = True
+                fallback_reason = err_msg[:200]
+                result = await self.run_agy(
+                    workdir,
+                    prompt,
+                    None,
+                    model=fallback_model,
+                    read_only_dirs=(workdir,),
+                )
+            else:
+                raise
+
+        outcome = parse_review_output(
+            result.response,
+            model_used=model_used,
+            used_fallback=used_fallback,
+            fallback_from=primary_model if used_fallback else None,
+            fallback_reason=fallback_reason,
+        )
+        if not check_report.passed and outcome.verdict == "APPROVE":
+            outcome.verdict = "REQUEST_CHANGES"
+            if not re.match(r"^\s*(?:9|10)(?:\s*/\s*10)?\b", outcome.risk):
+                outcome.risk = "9/10 — Deterministic validation checks failed"
+        return outcome
+
+    def _format_review_artifacts(
+        self,
+        outcome: ReviewOutcome,
+        check_report: DeterministicCheckReport,
+    ) -> tuple[str, str, str, str, str]:
+        """Format PR review body and Check Run (conclusion, title, summary, text)."""
+        if outcome.used_fallback:
+            model_header = (
+                f"> **Reviewer model:** `{outcome.model_used}` "
+                f"(automatic fallback from `{outcome.fallback_from}` due to quota/capacity error)"
+            )
+            fallback_summary_line = (
+                f"\n\n**Model fallback:** Used `{outcome.model_used}` after `{outcome.fallback_from}` "
+                "hit a quota or capacity limit."
+            )
+        else:
+            model_header = f"> **Reviewer model:** `{outcome.model_used}`"
+            fallback_summary_line = ""
+
+        pr_review_body = f"{model_header}\n\n{outcome.review_body}"
+
+        conclusion_map = {
+            "APPROVE": "success",
+            "REQUEST_CHANGES": "failure",
+            "COMMENT": "neutral",
+        }
+        conclusion = conclusion_map.get(outcome.verdict, "neutral")
+        check_title = f"{outcome.verdict} — Risk: {outcome.risk}"
+        check_summary = (
+            f"**Verdict:** `{outcome.verdict}`\n"
+            f"**Risk:** {outcome.risk}\n"
+            f"**Model:** `{outcome.model_used}`\n\n"
+            f"{outcome.check_summary}"
+            f"{fallback_summary_line}"
+        )
+        check_text = (
+            f"## Deterministic Checks\n{check_report.format_markdown()}\n\n"
+            f"## Review Details\n{outcome.review_body}"
+        )
+        return pr_review_body, conclusion, check_title, check_summary, check_text
+
+    async def _publish_review_and_check(
+        self,
+        pr_number: int,
+        head_sha: str,
+        outcome: ReviewOutcome,
+        check_report: DeterministicCheckReport,
+    ) -> None:
+        pr_review_body, conclusion, check_title, check_summary, check_text = (
+            self._format_review_artifacts(outcome, check_report)
+        )
+        await self.submit_pr_review(pr_number, head_sha, outcome.verdict, pr_review_body)
+        await self.create_check_run(
+            head_sha,
+            conclusion=conclusion,
+            title=check_title,
+            summary=check_summary,
+            text=check_text,
+        )
+
+    async def _resolve_pr_and_head_sha(
+        self,
+        trigger: Trigger,
+        branch: str,
+        wt_path: Path,
+        item: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, str]:
+        pr_obj: dict[str, Any] | None = None
+        if trigger.is_pr:
+            pr_data = await self.gh_get(self._repo_path(f"/pulls/{trigger.number}"))
+            if isinstance(pr_data, dict):
+                pr_obj = pr_data
+        if pr_obj is None:
+            pr_obj = await self.find_open_pr_for_branch(branch)
+        if pr_obj is None and item.get("pr_number"):
+            pr_data = await self.gh_get(self._repo_path(f"/pulls/{item['pr_number']}"))
+            if isinstance(pr_data, dict) and pr_data.get("state") == "open":
+                pr_obj = pr_data
+
+        head_sha = ""
+        if isinstance(pr_obj, dict):
+            head_sha = str((pr_obj.get("head") or {}).get("sha") or "")
+        if not head_sha:
+            _, head_sha, _ = await self.run_git(wt_path, "rev-parse", "HEAD", check=False)
+        return pr_obj, head_sha
+
+    async def _notify_matrix_pr_result(
+        self,
+        *,
+        icon: str,
+        pr_label: str,
+        pr_title: str,
+        entropy: str,
+        risk: str | None,
+        summary: str,
+        target_url: str,
+    ) -> None:
+        plain_lines = [
+            f"{icon}: {pr_label} — {pr_title}",
+            f"Entropy: {entropy}",
+        ]
+        if risk and risk.upper() != "N/A":
+            plain_lines.append(f"Risk: {risk}")
+        plain_lines.extend([summary, target_url])
+        plain = "\n".join(plain_lines)
+
+        risk_html = (
+            f"<br><b>Risk:</b> {render_inline_markdown_to_matrix_html(risk)}"
+            if risk and risk.upper() != "N/A"
+            else ""
+        )
+        formatted = (
+            f"<p><b>{html.escape(icon)}: {html.escape(pr_label)}</b> — {html.escape(pr_title)}<br>"
+            f"<b>Entropy:</b> {render_inline_markdown_to_matrix_html(entropy)}"
+            f"{risk_html}<br>"
+            f"{render_inline_markdown_to_matrix_html(summary)}<br>"
+            f'<a href="{html.escape(target_url, quote=True)}">{html.escape(target_url)}</a></p>'
+        )
+        await self.send_matrix_message(plain, formatted)
+
+    async def _run_checks_review_and_fix_loop(
+        self,
+        *,
+        trigger: Trigger,
+        item: dict[str, Any],
+        wt_path: Path,
+        branch: str,
+        is_bot_pr: bool,
+        notify_matrix_on_success: bool,
+        initial_footer: dict[str, str] | None = None,
+    ) -> None:
+        """Run deterministic checks + Review & Risk with up to MAX_FIX_LOOPS auto-fix retries."""
+        issue_num: int | None = item.get("issue_number")
+        fix_loops = 0
+        latest_footer: dict[str, str] = dict(initial_footer or {})
+        tracked_pr_num: int | None = trigger.number if trigger.is_pr else item.get("pr_number")
+        if tracked_pr_num is not None:
+            self.processing_prs.add(tracked_pr_num)
+
+        try:
+            while True:
+                check_report = await self.run_deterministic_checks(
+                    wt_path,
+                    enforce_workflow_guard=is_bot_pr,
+                )
+
+                while not check_report.passed and is_bot_pr and fix_loops < self.config.max_fix_loops:
+                    fix_loops += 1
+                    item["fix_loops_used"] = fix_loops
+                    LOG.info(
+                        "Deterministic checks failed for #%d; starting Implementation fix loop %d/%d",
+                        trigger.number,
+                        fix_loops,
+                        self.config.max_fix_loops,
+                    )
+                    impl_conv_id = item.get("impl_conversation_id") or item.get("conversation_id")
+                    fix_res = await self._run_stage_with_resume_fallback(
+                        workdir=wt_path,
+                        model=self.config.agy_impl_model,
+                        existing_conv_id=impl_conv_id,
+                        prompt_builder=lambda is_fu, rep=check_report: self.build_impl_prompt(
+                            trigger,
+                            wt_path,
+                            branch,
+                            item,
+                            mode="check_fix",
+                            feedback=rep.format_markdown(),
+                            is_followup=is_fu,
+                        ),
+                    )
+                    if fix_res.conversation_id or impl_conv_id:
+                        item["impl_conversation_id"] = fix_res.conversation_id or impl_conv_id
+                    fix_footer = parse_footer_fields(fix_res.response)
+                    for key, val in fix_footer.items():
+                        if val:
+                            latest_footer[key] = val
+                    check_report = await self.run_deterministic_checks(
+                        wt_path,
+                        enforce_workflow_guard=is_bot_pr,
+                    )
+
+                pr_obj, head_sha = await self._resolve_pr_and_head_sha(trigger, branch, wt_path, item)
+                if isinstance(pr_obj, dict) and pr_obj.get("number"):
+                    pr_num = int(pr_obj["number"])
+                    item["pr_number"] = pr_num
+                    tracked_pr_num = pr_num
+                    self.processing_prs.add(pr_num)
+                    if issue_num is not None:
+                        self.state.pr_to_issue[str(pr_num)] = issue_num
+
+                if not check_report.passed and is_bot_pr:
+                    target_num = tracked_pr_num or trigger.number
+                    target_url = (
+                        str(pr_obj["html_url"])
+                        if isinstance(pr_obj, dict) and pr_obj.get("html_url")
+                        else trigger.html_url
+                    )
+                    if head_sha and tracked_pr_num is not None:
+                        await self.create_check_run(
+                            head_sha,
+                            conclusion="failure",
+                            title="REQUEST_CHANGES — Risk: 9/10 — Deterministic checks failed",
+                            summary=(
+                                f"Deterministic checks still failed after `{fix_loops}/{self.config.max_fix_loops}` "
+                                "automatic fix loops."
+                            ),
+                            text=check_report.format_markdown(),
+                        )
+                        item["last_reviewed_sha"] = head_sha
+                    await self.post_issue_comment(
+                        target_num,
+                        f"@{self.config.allowed_actor} Deterministic validation checks still fail after "
+                        f"`{fix_loops}/{self.config.max_fix_loops}` automatic fix loops. Manual intervention is needed.\n\n"
+                        f"{check_report.format_markdown()}",
+                    )
+                    if not trigger.is_pr:
+                        await self.set_issue_status(
+                            trigger.number, STATUS_IN_REVIEW if tracked_pr_num else STATUS_DRAFT
+                        )
+                    await self._notify_matrix_pr_result(
+                        icon="⚠️ Eskalation (Checks fehlgeschlagen)",
+                        pr_label=f"#{target_num}",
+                        pr_title=str((pr_obj or {}).get("title") or trigger.title),
+                        entropy="0/10",
+                        risk="9/10 — Deterministic validation checks failed",
+                        summary=(
+                            f"Deterministische Checks scheiterten nach {fix_loops} automatischen Fix-Loops. "
+                            "Bitte manuell prüfen."
+                        ),
+                        target_url=target_url,
+                    )
+                    return
+
+                if not isinstance(pr_obj, dict) or not pr_obj.get("number"):
+                    if not trigger.is_pr:
+                        await self.set_issue_status(trigger.number, STATUS_DRAFT)
+                        LOG.warning("No PR opened after Implementation for #%d; set status=Draft", trigger.number)
+                    return
+
+                pr_num = int(pr_obj["number"])
+                pr_url = str(pr_obj.get("html_url") or trigger.html_url)
+                pr_title = str(pr_obj.get("title") or trigger.title)
+
+                review_outcome = await self.run_review_stage(
+                    workdir=wt_path,
+                    pr_obj=pr_obj,
+                    check_report=check_report,
+                    linked_issue=issue_num,
+                )
+                await self._publish_review_and_check(pr_num, head_sha, review_outcome, check_report)
+
+                item["last_reviewed_sha"] = head_sha
+                item["last_review_verdict"] = review_outcome.verdict
+                item["last_review_risk"] = review_outcome.risk
+                item["updated_at"] = time.time()
+                self.state.save()
+
+                if review_outcome.verdict == "REQUEST_CHANGES" and is_bot_pr:
+                    if fix_loops < self.config.max_fix_loops:
+                        fix_loops += 1
+                        item["fix_loops_used"] = fix_loops
+                        LOG.info(
+                            "Review & Risk requested changes on PR #%d; starting Implementation fix loop %d/%d",
+                            pr_num,
+                            fix_loops,
+                            self.config.max_fix_loops,
+                        )
+                        impl_conv_id = item.get("impl_conversation_id") or item.get("conversation_id")
+                        fix_res = await self._run_stage_with_resume_fallback(
+                            workdir=wt_path,
+                            model=self.config.agy_impl_model,
+                            existing_conv_id=impl_conv_id,
+                            prompt_builder=lambda is_fu, rev=review_outcome: self.build_impl_prompt(
+                                trigger,
+                                wt_path,
+                                branch,
+                                item,
+                                mode="review_fix",
+                                feedback=rev.review_body,
+                                is_followup=is_fu,
+                            ),
+                        )
+                        if fix_res.conversation_id or impl_conv_id:
+                            item["impl_conversation_id"] = fix_res.conversation_id or impl_conv_id
+                        fix_footer = parse_footer_fields(fix_res.response)
+                        for key, val in fix_footer.items():
+                            if val:
+                                latest_footer[key] = val
+                        continue
+
+                    # Exhausted MAX_FIX_LOOPS -> escalate to @stefancyliax
+                    LOG.warning(
+                        "PR #%d still has REQUEST_CHANGES after %d/%d automatic fix loops; escalating",
+                        pr_num,
+                        fix_loops,
+                        self.config.max_fix_loops,
+                    )
+                    await self.post_issue_comment(
+                        pr_num,
+                        f"@{self.config.allowed_actor} `Review & Risk` still requests changes after "
+                        f"`{fix_loops}/{self.config.max_fix_loops}` automatic fix loops. "
+                        "Please review the latest findings and guide the next step.",
+                    )
+                    if not trigger.is_pr:
+                        await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
+                    await self._notify_matrix_pr_result(
+                        icon="⚠️ PR benötigt manuelles Review",
+                        pr_label=f"#{pr_num}",
+                        pr_title=pr_title,
+                        entropy="0/10",
+                        risk=review_outcome.risk,
+                        summary=(
+                            f"Review & Risk fordert nach {fix_loops} Fix-Loops weiterhin Änderungen. "
+                            f"{review_outcome.summary_de}"
+                        ),
+                        target_url=pr_url,
+                    )
+                    return
+
+                # Review finished without further auto-fix loops
+                latest_status = latest_footer.get("status", "").upper()
+                needs_user_action = latest_status == "PR_NEEDS_USER_ACTION"
+
+                if needs_user_action:
+                    await self.set_pr_assignees(pr_num, [self.config.allowed_actor])
+                    if not pr_obj.get("draft") and pr_obj.get("node_id"):
+                        await self.convert_pr_to_draft(str(pr_obj["node_id"]))
+
+                if not trigger.is_pr:
+                    await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
+                    if not item.get("issue_pr_commented"):
+                        pr_intro = (
+                            f"Draft PR opened (assigned to @{self.config.allowed_actor} — manual additions needed before merge): {pr_url}"
+                            if needs_user_action
+                            else f"PR opened: {pr_url}"
+                        )
+                        comment_lines = [
+                            pr_intro,
+                            "",
+                            "- **Entropy:** 0/10",
+                            f"- **Risk:** {review_outcome.risk}",
+                            f"- **Review & Risk:** `{review_outcome.verdict}` (`{review_outcome.model_used}`)",
+                        ]
+                        await self.post_issue_comment(trigger.number, "\n".join(comment_lines))
+                        item["issue_pr_commented"] = True
+
+                await self.add_reaction(trigger, "+1" if needs_user_action else "rocket")
+
+                if notify_matrix_on_success:
+                    if needs_user_action:
+                        icon = "🛠️ PR braucht deine Zuarbeit"
+                        summary = latest_footer.get("summary", "") or review_outcome.summary_de
+                    elif trigger.is_pr or latest_status == "PR_UPDATED":
+                        icon = "🔄 PR aktualisiert"
+                        summary = review_outcome.summary_de or latest_footer.get("summary", "")
+                    else:
+                        icon = "🚀 PR bereit zum Review"
+                        summary = review_outcome.summary_de or latest_footer.get("summary", "")
+                    await self._notify_matrix_pr_result(
+                        icon=icon,
+                        pr_label=f"#{pr_num}",
+                        pr_title=pr_title,
+                        entropy="0/10",
+                        risk=review_outcome.risk,
+                        summary=summary,
+                        target_url=pr_url,
+                    )
+                return
+        finally:
+            if tracked_pr_num is not None:
+                self.processing_prs.discard(tracked_pr_num)
+
     async def process_trigger(self, trigger: Trigger) -> None:
         item_key, item = self.state.get_item_for_trigger(trigger)
-        issue_num: int | None = item.get("issue_number")
         is_mention_only = trigger.kind == "issue_mention_update"
 
         LOG.info("Processing %s on #%d (%s)", trigger.kind, trigger.number, trigger.trigger_id)
@@ -933,22 +1938,64 @@ class GitHubWorker:
             self.processing_issues.add(trigger.number)
             if not is_mention_only:
                 await self.set_issue_status(trigger.number, STATUS_IN_PROGRESS)
+        else:
+            self.processing_prs.add(trigger.number)
 
         try:
+            # Path 1: Standalone commit review on any open PR (`pr_commit_review`)
+            if trigger.kind == "pr_commit_review":
+                pr_data = await self.gh_get(self._repo_path(f"/pulls/{trigger.number}"))
+                if not isinstance(pr_data, dict) or pr_data.get("state") != "open":
+                    LOG.info("Skipping pr_commit_review on #%d: PR is no longer open", trigger.number)
+                    return
+                live_sha = str((pr_data.get("head") or {}).get("sha") or "")
+                if trigger.head_sha and live_sha and live_sha != trigger.head_sha:
+                    LOG.info(
+                        "Skipping stale pr_commit_review on #%d (%s != %s)",
+                        trigger.number,
+                        trigger.head_sha[:8],
+                        live_sha[:8],
+                    )
+                    return
+                if live_sha and item.get("last_reviewed_sha") == live_sha:
+                    LOG.info("Skipping pr_commit_review on #%d: %s already reviewed", trigger.number, live_sha[:8])
+                    return
+
+                pr_author = str((pr_data.get("user") or {}).get("login") or "").lower()
+                is_bot_pr = pr_author == self.config.bot_user.lower()
+                wt_path, branch = await self.ensure_worktree(trigger, item)
+                item["worktree_path"] = str(wt_path)
+                item["branch"] = branch
+                item["pr_number"] = trigger.number
+                item["updated_at"] = time.time()
+                self.state.save()
+
+                await self._run_checks_review_and_fix_loop(
+                    trigger=trigger,
+                    item=item,
+                    wt_path=wt_path,
+                    branch=branch,
+                    is_bot_pr=is_bot_pr,
+                    notify_matrix_on_success=False,
+                )
+                return
+
+            # Path 2: Unassigned issue mention -> Spec agent only (bwrap read-only)
             if is_mention_only:
-                existing_conv_id: str | None = item.get("refine_conversation_id")
+                existing_spec_id = item.get("spec_conversation_id") or item.get("refine_conversation_id")
                 await self.refresh_repo_readonly_safe()
-                result = await self._run_agy_with_fallback(
-                    trigger,
-                    self.config.repo_dir,
-                    None,
-                    item,
-                    existing_conv_id,
+                result = await self._run_stage_with_resume_fallback(
+                    workdir=self.config.repo_dir,
+                    model=self.config.agy_spec_model,
+                    existing_conv_id=existing_spec_id,
+                    prompt_builder=lambda is_fu: self.build_spec_prompt(
+                        trigger, self.config.repo_dir, is_followup=is_fu
+                    ),
                     read_only_dirs=(self.config.repo_dir,),
                 )
-                conv_id = result.conversation_id or existing_conv_id
+                conv_id = result.conversation_id or existing_spec_id
                 if conv_id:
-                    item["refine_conversation_id"] = conv_id
+                    item["spec_conversation_id"] = conv_id
 
                 footer = parse_footer_fields(result.response)
                 entropy = footer.get("entropy")
@@ -969,167 +2016,130 @@ class GitHubWorker:
                 await self.add_reaction(trigger, "+1")
                 item["updated_at"] = time.time()
                 LOG.info(
-                    "Completed mention-only issue update on #%d (Entropy: %s, status=%s, no Matrix notification)",
+                    "Completed Spec mention-only update on #%d (Entropy: %s, status=%s)",
                     trigger.number,
                     entropy or "unknown",
                     next_status,
                 )
                 return
 
-            existing_conv_id = item.get("conversation_id")
+            # Path 3: Assigned issue -> Stage 1 Spec (bwrap read-only) -> Stage 2 Implementation -> Checks -> Review
+            if not trigger.is_pr:
+                existing_spec_id = item.get("spec_conversation_id") or item.get("refine_conversation_id")
+                await self.refresh_repo_readonly_safe()
+                spec_res = await self._run_stage_with_resume_fallback(
+                    workdir=self.config.repo_dir,
+                    model=self.config.agy_spec_model,
+                    existing_conv_id=existing_spec_id,
+                    prompt_builder=lambda is_fu: self.build_spec_prompt(
+                        trigger, self.config.repo_dir, is_followup=is_fu
+                    ),
+                    read_only_dirs=(self.config.repo_dir,),
+                )
+                spec_conv_id = spec_res.conversation_id or existing_spec_id
+                if spec_conv_id:
+                    item["spec_conversation_id"] = spec_conv_id
+
+                spec_footer = parse_footer_fields(spec_res.response)
+                spec_status = spec_footer.get("status", "").upper()
+                entropy = spec_footer.get("entropy")
+                iss_data = await self.gh_get(self._repo_path(f"/issues/{trigger.number}"))
+                if isinstance(iss_data, dict):
+                    body_entropy = extract_metric_from_body(str(iss_data.get("body") or ""), "Entropy")
+                    if body_entropy:
+                        entropy = body_entropy
+
+                if spec_status == "NEEDS_CLARIFICATION" or not is_entropy_zero(entropy):
+                    await self.set_issue_status(trigger.number, STATUS_DRAFT)
+                    item["updated_at"] = time.time()
+                    LOG.info(
+                        "Spec gate paused #%d for clarification (Entropy: %s, status=Draft)",
+                        trigger.number,
+                        entropy or "unknown",
+                    )
+                    return
+
+                # Entropy is 0/10 -> proceed to Stage 2 Implementation in isolated worktree
+                wt_path, branch = await self.ensure_worktree(trigger, item)
+                item["worktree_path"] = str(wt_path)
+                item["branch"] = branch
+                item["fix_loops_used"] = 0
+                item["updated_at"] = time.time()
+                self.state.save()
+
+                impl_conv_id = item.get("impl_conversation_id") or item.get("conversation_id")
+                impl_res = await self._run_stage_with_resume_fallback(
+                    workdir=wt_path,
+                    model=self.config.agy_impl_model,
+                    existing_conv_id=impl_conv_id,
+                    prompt_builder=lambda is_fu: self.build_impl_prompt(
+                        trigger,
+                        wt_path,
+                        branch,
+                        item,
+                        mode="issue_implement",
+                        is_followup=is_fu,
+                    ),
+                )
+                if impl_res.conversation_id or impl_conv_id:
+                    item["impl_conversation_id"] = impl_res.conversation_id or impl_conv_id
+                impl_footer = parse_footer_fields(impl_res.response)
+
+                await self._run_checks_review_and_fix_loop(
+                    trigger=trigger,
+                    item=item,
+                    wt_path=wt_path,
+                    branch=branch,
+                    is_bot_pr=True,
+                    notify_matrix_on_success=True,
+                    initial_footer=impl_footer,
+                )
+                return
+
+            # Path 4: PR conversation comment or inline PR review comment -> Implementation -> Checks -> Review
             wt_path, branch = await self.ensure_worktree(trigger, item)
             item["worktree_path"] = str(wt_path)
             item["branch"] = branch
+            item["pr_number"] = trigger.number
+            item["fix_loops_used"] = 0
             item["updated_at"] = time.time()
             self.state.save()
 
-            result = await self._run_agy_with_fallback(
-                trigger, wt_path, branch, item, existing_conv_id
+            impl_conv_id = item.get("impl_conversation_id") or item.get("conversation_id")
+            impl_res = await self._run_stage_with_resume_fallback(
+                workdir=wt_path,
+                model=self.config.agy_impl_model,
+                existing_conv_id=impl_conv_id,
+                prompt_builder=lambda is_fu: self.build_impl_prompt(
+                    trigger,
+                    wt_path,
+                    branch,
+                    item,
+                    mode=trigger.kind,
+                    is_followup=is_fu,
+                ),
             )
+            if impl_res.conversation_id or impl_conv_id:
+                item["impl_conversation_id"] = impl_res.conversation_id or impl_conv_id
+            impl_footer = parse_footer_fields(impl_res.response)
 
-            conv_id = result.conversation_id or existing_conv_id
-            if conv_id:
-                item["conversation_id"] = conv_id
+            if impl_footer.get("status", "").upper() == "NEEDS_CLARIFICATION":
+                LOG.info(
+                    "PR #%d feedback needs clarification; questions posted on GitHub, no Matrix notification",
+                    trigger.number,
+                )
+                item["updated_at"] = time.time()
+                return
 
-            footer = parse_footer_fields(result.response)
-            status = footer.get("status", "").upper()
-            pr_obj = await self.find_open_pr_for_branch(branch)
-            if trigger.is_pr and pr_obj is None:
-                pr_data = await self.gh_get(self._repo_path(f"/pulls/{trigger.number}"))
-                if isinstance(pr_data, dict):
-                    pr_obj = pr_data
-
-            pr_url = (
-                str(pr_obj["html_url"])
-                if isinstance(pr_obj, dict) and pr_obj.get("html_url")
-                else footer.get("pr_url", "")
+            await self._run_checks_review_and_fix_loop(
+                trigger=trigger,
+                item=item,
+                wt_path=wt_path,
+                branch=branch,
+                is_bot_pr=trigger.is_bot_pr,
+                notify_matrix_on_success=True,
+                initial_footer=impl_footer,
             )
-            if pr_url.upper() == "NONE":
-                pr_url = ""
-
-            if isinstance(pr_obj, dict) and pr_obj.get("number"):
-                pr_num = int(pr_obj["number"])
-                item["pr_number"] = pr_num
-                if issue_num is not None:
-                    self.state.pr_to_issue[str(pr_num)] = issue_num
-
-            entropy = footer.get("entropy")
-            risk = footer.get("risk")
-            if isinstance(pr_obj, dict):
-                pr_body = str(pr_obj.get("body") or "")
-                entropy = entropy or extract_metric_from_body(pr_body, "Entropy") or "0/10"
-                risk = risk or extract_metric_from_body(pr_body, "Risk")
-            elif not trigger.is_pr:
-                iss_data = await self.gh_get(self._repo_path(f"/issues/{trigger.number}"))
-                if isinstance(iss_data, dict):
-                    entropy = entropy or extract_metric_from_body(str(iss_data.get("body") or ""), "Entropy")
-
-            summary = footer.get("summary") or (
-                result.response.splitlines()[0][:240] if result.response else ""
-            )
-
-            if status == "NEEDS_CLARIFICATION":
-                if not trigger.is_pr:
-                    await self.set_issue_status(trigger.number, STATUS_DRAFT)
-                LOG.info(
-                    "Clarification needed on #%d (Entropy: %s); status=Draft, questions posted on GitHub, no Matrix notification",
-                    trigger.number,
-                    entropy or "unknown",
-                )
-            elif status == "ISSUE_UPDATED" and not trigger.is_pr:
-                if item.get("pr_number") and is_entropy_zero(entropy):
-                    next_status = STATUS_IN_REVIEW
-                elif is_entropy_zero(entropy):
-                    next_status = STATUS_TODO
-                else:
-                    next_status = STATUS_DRAFT
-                await self.set_issue_status(trigger.number, next_status)
-                await self.add_reaction(trigger, "+1")
-                LOG.info(
-                    "Issue #%d updated without PR changes (Entropy: %s, status=%s, no Matrix notification)",
-                    trigger.number,
-                    entropy or "unknown",
-                    next_status,
-                )
-            elif not pr_url and not trigger.is_pr:
-                await self.set_issue_status(trigger.number, STATUS_DRAFT)
-                LOG.info(
-                    "No PR opened for #%d (Entropy: %s); status=Draft, leaving clarification in GitHub comments",
-                    trigger.number,
-                    entropy or "unknown",
-                )
-            else:
-                needs_user_action = status == "PR_NEEDS_USER_ACTION"
-                if not trigger.is_pr:
-                    await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
-
-                if needs_user_action and isinstance(pr_obj, dict):
-                    if pr_obj.get("number"):
-                        await self.set_pr_assignees(
-                            int(pr_obj["number"]), [self.config.allowed_actor]
-                        )
-                    if not pr_obj.get("draft") and pr_obj.get("node_id"):
-                        await self.convert_pr_to_draft(str(pr_obj["node_id"]))
-
-                await self.add_reaction(trigger, "+1" if needs_user_action else "rocket")
-
-                if needs_user_action:
-                    icon = "🛠️ PR braucht deine Zuarbeit"
-                elif trigger.is_pr or status == "PR_UPDATED":
-                    icon = "🔄 PR aktualisiert"
-                else:
-                    icon = "🚀 PR bereit zum Review"
-                pr_title = (
-                    str(pr_obj.get("title") or trigger.title)
-                    if isinstance(pr_obj, dict)
-                    else trigger.title
-                )
-                pr_label = (
-                    f"#{pr_obj['number']}"
-                    if isinstance(pr_obj, dict) and pr_obj.get("number")
-                    else f"#{trigger.number}"
-                )
-                target_url = pr_url or trigger.html_url
-
-                if not trigger.is_pr and pr_url and not item.get("issue_pr_commented"):
-                    pr_intro = (
-                        f"Draft PR opened (assigned to @{self.config.allowed_actor} — manual additions needed before merge): {pr_url}"
-                        if needs_user_action
-                        else f"PR opened: {pr_url}"
-                    )
-                    comment_lines = [
-                        pr_intro,
-                        "",
-                        f"- **Entropy:** {entropy or '0/10'}",
-                    ]
-                    if risk and risk.upper() != "N/A":
-                        comment_lines.append(f"- **Risk:** {risk}")
-                    await self.post_issue_comment(trigger.number, "\n".join(comment_lines))
-                    item["issue_pr_commented"] = True
-
-                plain_lines = [
-                    f"{icon}: {pr_label} — {pr_title}",
-                    f"Entropy: {entropy or '0/10'}",
-                ]
-                if risk and risk.upper() != "N/A":
-                    plain_lines.append(f"Risk: {risk}")
-                plain_lines.extend([summary, target_url])
-                plain = "\n".join(plain_lines)
-
-                risk_html = (
-                    f"<br><b>Risk:</b> {render_inline_markdown_to_matrix_html(risk)}"
-                    if risk and risk.upper() != "N/A"
-                    else ""
-                )
-                formatted = (
-                    f"<p><b>{html.escape(icon)}: {html.escape(pr_label)}</b> — {html.escape(pr_title)}<br>"
-                    f"<b>Entropy:</b> {render_inline_markdown_to_matrix_html(entropy or '0/10')}"
-                    f"{risk_html}<br>"
-                    f"{render_inline_markdown_to_matrix_html(summary)}<br>"
-                    f'<a href="{html.escape(target_url, quote=True)}">{html.escape(target_url)}</a></p>'
-                )
-                await self.send_matrix_message(plain, formatted)
-
             item["updated_at"] = time.time()
             LOG.info("Completed %s on #%d (key=%s)", trigger.kind, trigger.number, item_key)
 
@@ -1162,6 +2172,8 @@ class GitHubWorker:
         finally:
             if not trigger.is_pr:
                 self.processing_issues.discard(trigger.number)
+            else:
+                self.processing_prs.discard(trigger.number)
             self.state.mark_processed(trigger.trigger_id)
             self.state.save()
             self.enqueued_ids.discard(trigger.trigger_id)
@@ -1224,7 +2236,7 @@ class GitHubWorker:
     async def initial_sync_if_needed(self) -> None:
         if self.state.initialized:
             return
-        LOG.info("First startup: marking existing GitHub comments as seen to skip historical backlog")
+        LOG.info("First startup: marking existing GitHub comments and open PR heads as seen")
         now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for endpoint, prefix in (
             ("/issues/comments", "issue_comment"),
@@ -1239,6 +2251,20 @@ class GitHubWorker:
                     cid = comment.get("id")
                     if cid is not None:
                         self.state.mark_processed(f"{prefix}:{cid}")
+
+        open_prs = await self.gh_get(
+            self._repo_path("/pulls"),
+            params={"state": "open", "per_page": 50},
+        )
+        if isinstance(open_prs, list):
+            for pr in open_prs:
+                pr_num = pr.get("number")
+                head_sha = str((pr.get("head") or {}).get("sha") or "")
+                if pr_num and head_sha:
+                    _, item = self.state.get_item_for_pr(int(pr_num))
+                    item["last_reviewed_sha"] = head_sha
+                    self.state.mark_processed(f"pr_commit:{int(pr_num)}:{head_sha}")
+
         self.state.comments_since = now_iso
         self.state.initialized = True
         self.state.save()
@@ -1247,6 +2273,7 @@ class GitHubWorker:
     async def poll_once(self) -> None:
         state_dirty = False
         assigned_in_this_poll: set[int] = set()
+        pr_commented_in_this_poll: set[int] = set()
 
         # 1. Check open issues assigned to bot-stefancyliax
         issues = await self.gh_get(
@@ -1309,9 +2336,10 @@ class GitHubWorker:
                         assigned_in_this_poll.add(num)
 
         # 2. Check issue & PR conversation comments by stefancyliax:
-        #    - On assigned issues: every comment triggers bot (issue update + Entropy -> PR once 0/10)
-        #    - On unassigned issues: only @bot-stefancyliax mentions trigger read-only issue + Entropy update
-        #    - On PRs: only @bot-stefancyliax mentions trigger PR follow-up
+        #    - On assigned issues: every comment triggers Spec (and Implementation once 0/10)
+        #    - On unassigned issues: only @bot-stefancyliax mentions trigger read-only Spec update
+        #    - On bot-stefancyliax PRs: every comment triggers Implementation without @mention
+        #    - On manual PRs: only @bot-stefancyliax mentions trigger Implementation
         since = self.state.comments_since
         params: dict[str, Any] = {"sort": "created", "direction": "asc", "per_page": 50}
         if since:
@@ -1344,7 +2372,6 @@ class GitHubWorker:
                 if num is None:
                     continue
                 if num in assigned_in_this_poll:
-                    # The freshly enqueued `issue_assigned` trigger will read all comments on this issue.
                     self.state.mark_processed(trig_id)
                     state_dirty = True
                     continue
@@ -1362,11 +2389,12 @@ class GitHubWorker:
 
                 is_pr = "pull_request" in parent
                 if is_pr:
-                    if not has_mention:
+                    is_bot_pr = parent_author == self.config.bot_user.lower()
+                    if not is_bot_pr and not has_mention:
                         self.state.mark_processed(seen_unassigned_id)
                         state_dirty = True
                         continue
-                    await self.enqueue(
+                    enqueued = await self.enqueue(
                         Trigger(
                             trigger_id=trig_id,
                             kind="pr_comment",
@@ -1374,11 +2402,14 @@ class GitHubWorker:
                             is_pr=True,
                             title=str(parent.get("title") or ""),
                             html_url=str(parent.get("html_url") or ""),
+                            is_bot_pr=is_bot_pr,
                             comment_id=int(cid),
                             comment_body=body,
                             comment_url=str(c.get("html_url") or ""),
                         )
                     )
+                    if enqueued:
+                        pr_commented_in_this_poll.add(num)
                     continue
 
                 parent_assignees = {
@@ -1419,13 +2450,12 @@ class GitHubWorker:
                         )
                     )
                 else:
-                    # Remember this non-mention comment on an unassigned issue so it never
-                    # fires retroactively if the issue is assigned later, while still allowing
-                    # an edit that adds `@bot-stefancyliax` to trigger.
                     self.state.mark_processed(seen_unassigned_id)
                     state_dirty = True
 
-        # 3. Check inline PR review comments mentioning @bot
+        # 3. Check inline PR review comments:
+        #    - On bot-stefancyliax PRs: every inline comment triggers Implementation without @mention
+        #    - On manual PRs: requires @bot-stefancyliax mention
         review_comments = await self.gh_get(
             self._repo_path("/pulls/comments"), params=params, etag_key="pr_comments"
         )
@@ -1443,7 +2473,9 @@ class GitHubWorker:
                 if author != self.config.allowed_actor.lower():
                     continue
                 body = str(c.get("body") or "")
-                if not mentions_bot(body, self.config.bot_user):
+                has_mention = mentions_bot(body, self.config.bot_user)
+                seen_no_mention_id = f"pr_review_comment_seen_no_mention:{cid}"
+                if not has_mention and self.state.is_processed(seen_no_mention_id):
                     continue
 
                 pr_num = extract_number_from_api_url(str(c.get("pull_request_url") or ""))
@@ -1460,7 +2492,13 @@ class GitHubWorker:
                     state_dirty = True
                     continue
 
-                await self.enqueue(
+                is_bot_pr = pr_author == self.config.bot_user.lower()
+                if not is_bot_pr and not has_mention:
+                    self.state.mark_processed(seen_no_mention_id)
+                    state_dirty = True
+                    continue
+
+                enqueued = await self.enqueue(
                     Trigger(
                         trigger_id=trig_id,
                         kind="pr_review_comment",
@@ -1468,6 +2506,7 @@ class GitHubWorker:
                         is_pr=True,
                         title=str(pr_data.get("title") or ""),
                         html_url=str(pr_data.get("html_url") or ""),
+                        is_bot_pr=is_bot_pr,
                         comment_id=int(cid),
                         comment_body=body,
                         comment_url=str(c.get("html_url") or ""),
@@ -1476,10 +2515,48 @@ class GitHubWorker:
                         review_diff_hunk=str(c.get("diff_hunk") or "") or None,
                     )
                 )
+                if enqueued:
+                    pr_commented_in_this_poll.add(pr_num)
+
+        # 4. Poll open PRs (`pr.head.sha`, ETag-cached) for automatic Review & Risk on new commits
+        open_prs = await self.gh_get(
+            self._repo_path("/pulls"),
+            params={"state": "open", "sort": "updated", "direction": "desc", "per_page": 50},
+            etag_key="open_pulls",
+        )
+        if isinstance(open_prs, list):
+            for pr in open_prs:
+                pr_author = str((pr.get("user") or {}).get("login") or "").lower()
+                if pr_author not in self.config.allowed_authors:
+                    continue
+                pr_num = int(pr["number"])
+                if pr_num in self.processing_prs or pr_num in pr_commented_in_this_poll:
+                    continue
+                head_info = pr.get("head") or {}
+                head_sha = str(head_info.get("sha") or "")
+                head_ref = str(head_info.get("ref") or "") or None
+                if not head_sha:
+                    continue
+
+                existing_item = self.state.peek_item_for_pr(pr_num)
+                if existing_item and existing_item.get("last_reviewed_sha") == head_sha:
+                    continue
+
+                await self.enqueue(
+                    Trigger(
+                        trigger_id=f"pr_commit:{pr_num}:{head_sha}",
+                        kind="pr_commit_review",
+                        number=pr_num,
+                        is_pr=True,
+                        title=str(pr.get("title") or ""),
+                        html_url=str(pr.get("html_url") or ""),
+                        is_bot_pr=(pr_author == self.config.bot_user.lower()),
+                        head_sha=head_sha,
+                        head_ref=head_ref,
+                    )
+                )
 
         if max_updated and max_updated != self.state.comments_since:
-            # Keep a small overlap window (10s) so clock skew never skips comments;
-            # processed_triggers prevents duplicate runs.
             try:
                 parsed_dt = dt.datetime.fromisoformat(max_updated.replace("Z", "+00:00"))
                 watermark = (parsed_dt - dt.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1542,11 +2619,16 @@ class GitHubWorker:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
         self.config.worktrees_dir.mkdir(parents=True, exist_ok=True)
         LOG.info(
-            "Starting agy-github-worker for %s (bot=%s, allowed=%s, model=%s, poll=%.0fs)",
+            "Starting agy-github-worker for %s (bot=%s, allowed=%s, spec=%s, impl=%s, review=%s, fallback=%s, max_fix_loops=%d, app_configured=%s, poll=%.0fs)",
             self.config.github_repo,
             self.config.bot_user,
             self.config.allowed_actor,
-            self.config.agy_model,
+            self.config.agy_spec_model,
+            self.config.agy_impl_model,
+            self.config.agy_review_model,
+            self.config.agy_review_fallback_model,
+            self.config.max_fix_loops,
+            self.app_auth.is_configured(),
             self.config.poll_interval,
         )
         worker = asyncio.create_task(self.worker_loop(), name="github-worker")
