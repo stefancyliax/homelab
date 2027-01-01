@@ -17,9 +17,15 @@ let
   repoDir = "/home/kay/workspace/homelab";
   stateDir = "/home/kay/.local/state/product-deal-finder";
 
+  productDealFinderScripts = pkgs.runCommand "product-deal-finder-scripts" { } ''
+    mkdir -p "$out"
+    install -Dm644 ${./product-deal-finder/watchlist.py} "$out/watchlist.py"
+    install -Dm644 ${./product-deal-finder/runner.py} "$out/runner.py"
+  '';
+
   productDealFinderCli = pkgs.writeShellScriptBin "product-deal-finder" ''
     export PRODUCT_DEAL_STATE_DIR="${stateDir}"
-    exec ${python}/bin/python3 ${./product-deal-finder/watchlist.py} "$@"
+    exec ${python}/bin/python3 ${productDealFinderScripts}/watchlist.py "$@"
   '';
 
   notifyFailure = toString (pkgs.writeShellScript "product-deal-finder-notify" ''
@@ -68,7 +74,7 @@ in
       Group = "kay";
       WorkingDirectory = repoDir;
       EnvironmentFile = matrixTokenPath;
-      ExecStart = "${python}/bin/python3 ${./product-deal-finder/runner.py}";
+      ExecStart = "${python}/bin/python3 ${productDealFinderScripts}/runner.py";
       ExecStopPost = notifyFailure;
     };
   };
