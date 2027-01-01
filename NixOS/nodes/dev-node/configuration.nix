@@ -59,6 +59,18 @@ in
   # Keep stefan's systemd user manager running without a login for user background processes.
   users.users.stefan.linger = true;
 
+  # ── SSH access to all NixOS nodes ───────────────────────────────────────────────────
+  # Grants stefan direct SSH access to all NixOS nodes as `stefan` with pinned
+  # known_hosts, host aliases, and an Agenix-decrypted Ed25519 key
+  # (NixOS/modules/node-ssh-access.nix).
+  homelab.sshClient = {
+    enable = true;
+    localUser = "stefan";
+    localGroup = "users";
+    targetUser = "stefan";
+    secretName = "dev-node-ssh-key";
+  };
+
   # ── Antigravity (agy) & local user tools ────────────────────────────────────────────
   # Antigravity (`agy`) comes declaratively from `pkgs-agents.antigravity-cli` and runs
   # Remote Control as a NixOS systemd service (`agy-remote-control.service`) once `stefan`

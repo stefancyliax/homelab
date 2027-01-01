@@ -210,6 +210,17 @@ in
     linger = true;
   };
 
+  # ── SSH access to all NixOS nodes ───────────────────────────────────────────────────
+  # Grants kay direct SSH access to all NixOS nodes as `agent` with pinned known_hosts,
+  # host aliases, and an Agenix-decrypted Ed25519 key (NixOS/modules/node-ssh-access.nix).
+  homelab.sshClient = {
+    enable = true;
+    localUser = "kay";
+    localGroup = "kay";
+    targetUser = "agent";
+    secretName = "agent-node-ssh-key";
+  };
+
   # ── Hermes ──────────────────────────────────────────────────────────────────────────
   # Not in this config: Hermes is installed upstream as kay (scripts/install.sh, into
   # ~/.hermes) and manages itself, so `hermes plugins install` can add plugins with their
