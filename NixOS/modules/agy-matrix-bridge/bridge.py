@@ -540,6 +540,25 @@ class QueuedEvent:
     pending_reaction_id: str | None = None
 
 
+def build_agy_env(
+    base_env: dict[str, str] | None = None,
+    *,
+    room_id: str | None = None,
+    thread_root: str | None = None,
+    event_id: str | None = None,
+) -> dict[str, str]:
+    """Build subprocess environment for `agy -p` with Matrix thread metadata."""
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+    if room_id:
+        env["MATRIX_ROOM_ID"] = room_id
+    if thread_root:
+        env["MATRIX_THREAD_ROOT"] = thread_root
+    if event_id:
+        env["MATRIX_EVENT_ID"] = event_id
+    return env
+
+
 def build_agy_command(
     config: Config,
     route: RoomRoute,
@@ -832,7 +851,14 @@ class MatrixBridge:
         return dest
 
     async def run_agy(
-        self, route: RoomRoute, prompt: str, conversation_id: str | None
+        self,
+        route: RoomRoute,
+        prompt: str,
+        conversation_id: str | None,
+        *,
+        room_id: str | None = None,
+        thread_root: str | None = None,
+        event_id: str | None = None,
     ) -> AgyResult:
         self.config.media_dir.mkdir(parents=True, exist_ok=True)
         for ro_dir in route.read_only_dirs:
@@ -842,8 +868,11 @@ class MatrixBridge:
                 )
         cmd = build_agy_command(self.config, route, prompt, conversation_id)
 
-        env = os.environ.copy()
-        env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+        env = build_agy_env(
+            room_id=room_id or route.room_id,
+            thread_root=thread_root,
+            event_id=event_id,
+        )
 
         LOG.info(
             "Running agy (room=%s, project=%s, cwd=%s, model=%s, ro=%s, resume=%s)",
@@ -987,7 +1016,14 @@ class MatrixBridge:
             )
 
             try:
-                result = await self.run_agy(route, prompt, existing_conv_id)
+                result = await self.run_agy(
+                    route,
+                    prompt,
+                    existing_conv_id,
+                    room_id=room_id,
+                    thread_root=thread_root,
+                    event_id=event_id,
+                )
             except RuntimeError as exc:
                 if existing_conv_id is not None:
                     LOG.warning(
@@ -1010,7 +1046,14 @@ class MatrixBridge:
                         attachment_size=attachment_size,
                         parent_context=parent_context,
                     )
-                    result = await self.run_agy(route, fresh_prompt, None)
+                    result = await self.run_agy(
+                        route,
+                        fresh_prompt,
+                        None,
+                        room_id=room_id,
+                        thread_root=thread_root,
+                        event_id=event_id,
+                    )
                 else:
                     raise
 

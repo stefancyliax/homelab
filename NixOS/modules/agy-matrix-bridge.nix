@@ -153,6 +153,28 @@ let
       ];
       attachmentPrompt = "This is most likely a photo of food, a drink or an ingredients label: use it to identify the entry and its triggers. Do not copy it into the vault.";
     };
+
+    "!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw" = {
+      name = "Product Deals";
+      project = "Homelab";
+      workingDir = "/home/kay/workspace/homelab";
+      addDirs = [ "/home/kay/.local/state/product-deal-finder" ];
+      readOnlyDirs = [ "/home/kay/workspace/homelab" ];
+      model = "gemini-helium-medium";
+      timeout = "5m";
+      skill = "product-deal-finder";
+      prompt = ''
+        Use the `product-deal-finder` skill in `/home/kay/workspace/homelab`.
+        Stay strictly read-only on `/home/kay/workspace/homelab`. Manage tracked products only through the `product-deal-finder` CLI under `/home/kay/.local/state/product-deal-finder`.
+        The bridge passes `MATRIX_ROOM_ID`, `MATRIX_THREAD_ROOT`, and `MATRIX_EVENT_ID` in the environment. The `product-deal-finder` CLI reads these variables automatically.
+        For a new product post, parse the product name, condition (`new` or `used`; default to `new` if omitted), and price target (fixed limit in EUR excluding shipping, or relative `"billiger"` starting at `5%` below current market price), then store it with `product-deal-finder add`.
+        For replies in an existing product thread, inspect the item with `product-deal-finder show` and pause, resume, update, or remove it as requested.
+        Reply concisely in the user's language (German or English), following pragmatic ASD-STE100 rules for English and short active sentences for German. Format replies with simple Markdown for Matrix and do not emit `file://` or `conversation://` links.
+      '';
+      attachmentPrompt = ''
+        Inspect this attached product image or screenshot to identify the exact model, variant, or price target. Do not copy the attachment into `/home/kay/workspace/homelab`.
+      '';
+    };
   };
 
   routesFile = pkgs.writeText "agy-matrix-bridge-routes.json" (
