@@ -153,6 +153,28 @@ let
       ];
       attachmentPrompt = "This is most likely a photo of food, a drink or an ingredients label: use it to identify the entry and its triggers. Do not copy it into the vault.";
     };
+
+    "!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw" = {
+      name = "Product Deals";
+      project = "Homelab";
+      workingDir = "/home/kay/workspace/homelab";
+      addDirs = [ "/home/kay/.local/state/product-deal-finder" ];
+      readOnlyDirs = [ "/home/kay/workspace/homelab" ];
+      model = "gemini-helium-medium";
+      timeout = "10m";
+      skill = "product-deal-finder";
+      prompt = ''
+        Use the `product-deal-finder` skill in `/home/kay/workspace/homelab`.
+        Stay strictly read-only on `/home/kay/workspace/homelab`. Manage tracked products only through the `product-deal-finder` CLI under `/home/kay/.local/state/product-deal-finder`.
+        The bridge passes `MATRIX_ROOM_ID`, `MATRIX_THREAD_ROOT`, and `MATRIX_EVENT_ID` in the environment. The `product-deal-finder` CLI reads these variables automatically.
+        For a new product post, parse the product name, condition (`new`, `used`, or `any`; default to `new`), and any optional price target. Search Germany (`.de`) and Europe (`EUR`) sources immediately for the cheapest verified offer (item price excluding shipping, skipping CAPTCHA-gated sites, using `Agent Browser` through `Executor` when needed). Save the product and initial offer with `product-deal-finder add`: store it `paused` (`--target-type none`) when no price target is given, or `active` right away when the user includes a fixed limit or `"billiger"`.
+        For replies in an existing product thread, inspect the item with `product-deal-finder show`. Activate scheduled checks when the user asks for a price limit or `"billiger"`, or pause, resume, update, or remove the item as requested.
+        Reply concisely in the user's language (German or English), following pragmatic ASD-STE100 rules for English and short active sentences for German. Format replies with simple Markdown for Matrix and do not emit `file://` or `conversation://` links.
+      '';
+      attachmentPrompt = ''
+        Inspect this attached product image or screenshot to identify the exact model, variant, or price target. Do not copy the attachment into `/home/kay/workspace/homelab`.
+      '';
+    };
   };
 
   routesFile = pkgs.writeText "agy-matrix-bridge-routes.json" (
