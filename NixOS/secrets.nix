@@ -42,6 +42,10 @@ in
   "secrets/kay-gh-hosts.age".publicKeys = users ++ [ agent-node ];
   # Personal GitHub CLI hosts.yml for stefan on dev-node
   "secrets/dev-gh-hosts.age".publicKeys = users ++ [ dev-node ];
+  # Dedicated SSH private key for kay on agent-node (logs in as `agent` on all NixOS nodes)
+  "secrets/agent-node-ssh-key.age".publicKeys = users ++ [ agent-node ];
+  # Dedicated SSH private key for stefan on dev-node (logs in as `stefan` on all NixOS nodes)
+  "secrets/dev-node-ssh-key.age".publicKeys = users ++ [ dev-node ];
   
   # Comin deploy key, readable by the user and all systems that might run Comin
   "secrets/github-pat.age".publicKeys = users ++ systems ++ [ runner-node agent-node nuc dev-node canary-node ];

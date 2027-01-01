@@ -60,6 +60,18 @@ in
   # stays online continuously.
   users.users.stefan.linger = true;
 
+  # ── SSH access to all NixOS nodes ───────────────────────────────────────────────────
+  # Grants stefan direct SSH access to all NixOS nodes as `stefan` with pinned
+  # known_hosts, host aliases, and an Agenix-decrypted Ed25519 key
+  # (NixOS/modules/node-ssh-access.nix).
+  homelab.sshClient = {
+    enable = true;
+    localUser = "stefan";
+    localGroup = "users";
+    targetUser = "stefan";
+    secretName = "dev-node-ssh-key";
+  };
+
   # ── Antigravity (agy) ───────────────────────────────────────────────────────────────
   # Installed upstream as stefan (`curl -fsSL https://antigravity.google/cli/install.sh | bash`,
   # into ~/.local/bin/agy) so its built-in auto-updater stays current. Runs through nix-ld
