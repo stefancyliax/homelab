@@ -6,7 +6,9 @@ from `stefancyliax`:
 - Issues assigned to `bot-stefancyliax`: both the assignment event and every
   subsequent comment by `stefancyliax` on the assigned issue trigger an issue +
   Entropy update; open questions are asked in a GitHub comment (never Matrix),
-  and implementation + Ready-for-Review PR creation start once Entropy reaches 0/10.
+  and implementation + PR creation start once Entropy reaches 0/10 (Ready-for-Review
+  when complete, or Draft assigned to `stefancyliax` with a missing-items comment
+  when pre-merge repo additions are required).
 - Mentions of `@bot-stefancyliax` on unassigned issues: run strictly read-only
   on `/home/kay/workspace/homelab` (via `bwrap`, no worktree or PR) to update
   the issue body and Entropy value only.
@@ -502,6 +504,44 @@ class GitHubWorker:
         except Exception as exc:
             LOG.warning("Failed to comment on #%d: %s", number, exc)
 
+    async def set_pr_assignees(self, pr_number: int, assignees: list[str]) -> None:
+        """Replace PR assignees (for example assigning stefancyliax and removing the bot)."""
+        try:
+            resp = await self.gh_http.patch(
+                self._repo_path(f"/issues/{pr_number}"), json={"assignees": assignees}
+            )
+            if resp.status_code >= 400:
+                LOG.warning(
+                    "set_pr_assignees(%s, %r) returned %s: %s",
+                    pr_number,
+                    assignees,
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except Exception as exc:
+            LOG.warning("set_pr_assignees(%s, %r) failed: %s", pr_number, assignees, exc)
+
+    async def convert_pr_to_draft(self, node_id: str) -> None:
+        """Convert an open PR to Draft via GitHub GraphQL API when manual pre-merge additions are missing."""
+        query = (
+            "mutation($id: ID!) { "
+            "convertPullRequestToDraft(input: { pullRequestId: $id }) { "
+            "pullRequest { isDraft } } }"
+        )
+        try:
+            resp = await self.gh_http.post(
+                "/graphql", json={"query": query, "variables": {"id": node_id}}
+            )
+            if resp.status_code >= 400:
+                LOG.warning(
+                    "convert_pr_to_draft(%s) returned %s: %s",
+                    node_id,
+                    resp.status_code,
+                    resp.text[:200],
+                )
+        except Exception as exc:
+            LOG.warning("convert_pr_to_draft(%s) failed: %s", node_id, exc)
+
     async def find_open_pr_for_branch(self, branch: str) -> dict[str, Any] | None:
         data = await self.gh_get(
             self._repo_path("/pulls"),
@@ -727,9 +767,13 @@ class GitHubWorker:
                 "If the PR feedback has ambiguities or open questions, do NOT guess — post concise numbered clarifying "
                 "questions in ASD-STE100 English as a GitHub comment on the PR and finish with `STATUS: NEEDS_CLARIFICATION`. "
                 "Otherwise implement the requested changes, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, "
-                "update `Risk` (0-10) and `Entropy: 0/10` on the PR, post a concise reply comment on the PR, and end "
-                "with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (`STATUS: PR_UPDATED`, write SUMMARY in concise "
-                "German using short active sentences, one idea per sentence, and consistent homelab terms)."
+                "update `Risk` (0-10) and `Entropy: 0/10` on the PR, and post a concise reply comment on the PR. "
+                "If pre-merge repo additions that only `@stefancyliax` can commit are still missing (for example `Agenix` "
+                "secrets, SSH keys, or `.github/workflows/*` edits), keep the PR as Draft assigned to `stefancyliax` "
+                "(never `bot-stefancyliax`), state what is still missing in the PR comment, and finish with "
+                "`STATUS: PR_NEEDS_USER_ACTION`. Otherwise mark a Draft PR Ready for Review if applicable and finish with "
+                "`STATUS: PR_UPDATED` (write SUMMARY in concise German using short active sentences, one idea per sentence, "
+                "and consistent homelab terms)."
             )
         else:
             lines.append(
@@ -744,9 +788,13 @@ class GitHubWorker:
                 "`PR_URL: NONE`, `RISK: N/A`. "
                 "Once `Entropy` reaches `0/10` (all open questions clarified), immediately implement the changes in this worktree, "
                 "update `docs/` and `README.md`, run `./NixOS/check-nodes.sh` if `NixOS/` is modified, commit & push, "
-                "keep issue `Entropy` at `0/10`, include `Risk` (0-10) on the Ready-for-Review PR (never Draft), and end "
-                "with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (write SUMMARY in concise German using short active "
-                "sentences, one idea per sentence, and consistent homelab terms)."
+                "keep issue `Entropy` at `0/10`, and include `Risk` (0-10) on the PR. "
+                "If the PR is missing repo-side files that only `@stefancyliax` can add before merge (such as `Agenix` `.age` "
+                "secrets, SSH keys, hardware configs, or `.github/workflows/*` edits), open it as a Draft PR (`--draft`), "
+                "assign it to `stefancyliax` (never `bot-stefancyliax`), post a clear PR comment listing what is missing and "
+                "the exact steps to commit and push to the PR branch, and end with `STATUS: PR_NEEDS_USER_ACTION`. "
+                "Otherwise open a Ready-for-Review PR and end with `STATUS: PR_OPENED` "
+                "(write SUMMARY in concise German using short active sentences, one idea per sentence, and consistent homelab terms)."
             )
         return "\n".join(lines)
 
@@ -1011,11 +1059,26 @@ class GitHubWorker:
                     entropy or "unknown",
                 )
             else:
+                needs_user_action = status == "PR_NEEDS_USER_ACTION"
                 if not trigger.is_pr:
                     await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
-                await self.add_reaction(trigger, "rocket")
 
-                icon = "🔄 PR aktualisiert" if (trigger.is_pr or status == "PR_UPDATED") else "🚀 PR bereit zum Review"
+                if needs_user_action and isinstance(pr_obj, dict):
+                    if pr_obj.get("number"):
+                        await self.set_pr_assignees(
+                            int(pr_obj["number"]), [self.config.allowed_actor]
+                        )
+                    if not pr_obj.get("draft") and pr_obj.get("node_id"):
+                        await self.convert_pr_to_draft(str(pr_obj["node_id"]))
+
+                await self.add_reaction(trigger, "+1" if needs_user_action else "rocket")
+
+                if needs_user_action:
+                    icon = "🛠️ PR braucht deine Zuarbeit"
+                elif trigger.is_pr or status == "PR_UPDATED":
+                    icon = "🔄 PR aktualisiert"
+                else:
+                    icon = "🚀 PR bereit zum Review"
                 pr_title = (
                     str(pr_obj.get("title") or trigger.title)
                     if isinstance(pr_obj, dict)
@@ -1029,8 +1092,13 @@ class GitHubWorker:
                 target_url = pr_url or trigger.html_url
 
                 if not trigger.is_pr and pr_url and not item.get("issue_pr_commented"):
+                    pr_intro = (
+                        f"Draft PR opened (assigned to @{self.config.allowed_actor} — manual additions needed before merge): {pr_url}"
+                        if needs_user_action
+                        else f"PR opened: {pr_url}"
+                    )
                     comment_lines = [
-                        f"PR opened: {pr_url}",
+                        pr_intro,
                         "",
                         f"- **Entropy:** {entropy or '0/10'}",
                     ]

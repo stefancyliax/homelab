@@ -327,6 +327,8 @@ class ProcessTriggerTests(unittest.TestCase):
         gw = worker.GitHubWorker(_make_config(Path(tmp)))
         gw.add_reaction = AsyncMock()  # type: ignore[method-assign]
         gw.set_issue_status = AsyncMock()  # type: ignore[method-assign]
+        gw.set_pr_assignees = AsyncMock()  # type: ignore[method-assign]
+        gw.convert_pr_to_draft = AsyncMock()  # type: ignore[method-assign]
         gw.post_issue_comment = AsyncMock()  # type: ignore[method-assign]
         gw.send_matrix_message = AsyncMock()  # type: ignore[method-assign]
         gw.refresh_repo_readonly_safe = AsyncMock()  # type: ignore[method-assign]
@@ -603,6 +605,111 @@ class ProcessTriggerTests(unittest.TestCase):
             )
             asyncio.run(gw.process_trigger(trig2))
             gw.add_reaction.assert_any_await(trig2, "rocket")
+            gw.send_matrix_message.assert_awaited_once()
+
+    def test_pr_needs_user_action_assigns_actor_converts_non_draft_and_notifies_matrix(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp)
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-55-ssh"))  # type: ignore[method-assign]
+            gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
+                return_value={
+                    "number": 58,
+                    "node_id": "PR_kwDO_test58",
+                    "draft": False,
+                    "title": "feat(nixos): enable SSH access",
+                    "html_url": "https://github.com/stefancyliax/homelab/pull/58",
+                    "body": "**Entropy:** 0/10\n**Risk:** 9/10 — Modifies common.nix",
+                }
+            )
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.AgyResult(
+                    response=(
+                        "Opened Draft PR awaiting SSH keys.\n"
+                        "STATUS: PR_NEEDS_USER_ACTION\n"
+                        "PR_URL: https://github.com/stefancyliax/homelab/pull/58\n"
+                        "ENTROPY: 0/10 — Implemented, awaiting SSH keys\n"
+                        "RISK: 9/10 — Modifies common.nix\n"
+                        "SUMMARY: PR #58 braucht noch die SSH-Keys."
+                    ),
+                    conversation_id="conv-work-55",
+                    status="SUCCESS",
+                    raw_stdout="",
+                )
+            )
+
+            trig = worker.Trigger(
+                trigger_id="event:9055",
+                kind="issue_assigned",
+                number=55,
+                is_pr=False,
+                title="Enable SSH access",
+                html_url="https://github.com/stefancyliax/homelab/issues/55",
+                is_assigned=True,
+                current_status="Todo",
+            )
+            asyncio.run(gw.process_trigger(trig))
+
+            self.assertEqual(
+                [c.args for c in gw.set_issue_status.await_args_list],
+                [(55, worker.STATUS_IN_PROGRESS), (55, worker.STATUS_IN_REVIEW)],
+            )
+            gw.set_pr_assignees.assert_awaited_once_with(58, ["stefancyliax"])
+            gw.convert_pr_to_draft.assert_awaited_once_with("PR_kwDO_test58")
+            gw.add_reaction.assert_any_await(trig, "+1")
+            gw.post_issue_comment.assert_awaited_once()
+            self.assertIn("Draft PR opened", gw.post_issue_comment.await_args.args[1])
+            gw.send_matrix_message.assert_awaited_once()
+            self.assertIn("PR braucht deine Zuarbeit", gw.send_matrix_message.await_args.args[0])
+
+    def test_pr_needs_user_action_keeps_existing_draft_without_graphql_convert(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = self._setup_worker(tmp)
+            wt = Path(tmp) / "wt"
+            wt.mkdir()
+            gw.ensure_worktree = AsyncMock(return_value=(wt, "agy/issue-56-secret"))  # type: ignore[method-assign]
+            gw.find_open_pr_for_branch = AsyncMock(  # type: ignore[method-assign]
+                return_value={
+                    "number": 59,
+                    "node_id": "PR_kwDO_test59",
+                    "draft": True,
+                    "title": "feat: add secret",
+                    "html_url": "https://github.com/stefancyliax/homelab/pull/59",
+                    "body": "**Entropy:** 0/10\n**Risk:** 4/10 — New secret",
+                }
+            )
+            gw.run_agy = AsyncMock(  # type: ignore[method-assign]
+                return_value=worker.AgyResult(
+                    response=(
+                        "Draft PR opened.\n"
+                        "STATUS: PR_NEEDS_USER_ACTION\n"
+                        "PR_URL: https://github.com/stefancyliax/homelab/pull/59\n"
+                        "ENTROPY: 0/10 — Implemented, awaiting Agenix secret\n"
+                        "RISK: 4/10 — New secret\n"
+                        "SUMMARY: PR #59 wartet auf das Agenix-Secret."
+                    ),
+                    conversation_id="conv-work-56",
+                    status="SUCCESS",
+                    raw_stdout="",
+                )
+            )
+
+            trig = worker.Trigger(
+                trigger_id="event:9056",
+                kind="issue_assigned",
+                number=56,
+                is_pr=False,
+                title="Add secret",
+                html_url="https://github.com/stefancyliax/homelab/issues/56",
+                is_assigned=True,
+                current_status="Todo",
+            )
+            asyncio.run(gw.process_trigger(trig))
+
+            gw.set_pr_assignees.assert_awaited_once_with(59, ["stefancyliax"])
+            gw.convert_pr_to_draft.assert_not_awaited()
+            gw.add_reaction.assert_any_await(trig, "+1")
             gw.send_matrix_message.assert_awaited_once()
 
 
