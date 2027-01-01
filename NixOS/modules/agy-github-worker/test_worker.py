@@ -1324,5 +1324,228 @@ class ProcessTriggerTests(unittest.TestCase):
             gw.add_reaction.assert_any_await(trig, "+1")
             gw.send_matrix_message.assert_awaited_once()
 
+
+class ManualStepsLabelTests(unittest.TestCase):
+    def test_pr_requires_manual_steps_parsing_cases(self) -> None:
+        # Positive cases: substantive manual steps, reboot notices, CRLF, subheadings
+        positive_bodies = [
+            "## Summary\n- Added SSO.\n\n## Manual Steps\n1. Run `authelia crypto hash`.\n",
+            "## Summary\r\n- Flake bump.\r\n\r\n## Operational Notes / Manual Steps\r\n- **Plan rolling reboots:** Reboot all nodes after `Comin` deploys kernel `6.18.71`.\r\n",
+            "## Operational Notes / Manual Steps\n- Kernel bump: nodes will have a pending reboot after Comin deploys.\n",
+            "## Manual Steps:\n### Pre-merge\nNone.\n### Post-merge\n- Run `sudo systemctl restart foo`.\n",
+            "## Manual Steps\n```bash\nsudo tailscale up --advertise-routes=10.1.23.0/24\n```\n",
+            "## Manual Steps\n- No manual steps before merge; reboot `infra-node` after deploy.\n",
+            "### Manual Steps\n- [ ] Encrypt `secrets/demo.age` with `Agenix`.\n",
+        ]
+        for body in positive_bodies:
+            with self.subTest(body=body):
+                self.assertTrue(worker.pr_requires_manual_steps(body))
+
+        # Negative cases: missing heading, empty section, placeholders, template hints, fenced examples
+        negative_bodies = [
+            "",
+            None,
+            "## Summary\n- Verified kernel reboot on `canary-node`.\n\n## Verification\n- All tests pass.\n",
+            "## Manual Steps\n",
+            "## Manual Steps\n\n## Verification\n- Passed.\n",
+            "## Operational Notes / Manual Steps\n- None required.\n",
+            "## Operational Notes / Manual Steps\nNone.\n",
+            "## Manual Steps\n- N/A\n",
+            "## Manual Steps\n- **None required.**\n",
+            "## Manual Steps\n*(Include only when needed. Separate pre-merge PR branch additions from post-merge host steps.)*\n",
+            "## Operational Notes / Manual Steps\n- <Reboots expected, `gpu-worker` uncached CUDA compile notice, or \"None required.\">\n",
+            "## Manual Steps\n<!-- No manual steps required -->\n",
+            "## Manual Steps\n### Pre-merge\nNone.\n### Post-merge\nNo manual steps required.\n",
+            "## Operational Notes / Manual Steps\n- No reboots or manual steps required.\n",
+            "## Summary\nExample template:\n```markdown\n## Manual Steps\n1. Do something manually.\n```\n",
+        ]
+        for body in negative_bodies:
+            with self.subTest(body=body):
+                self.assertFalse(worker.pr_requires_manual_steps(body))
+
+    def test_ensure_manual_steps_label_creates_yellow_label_once_when_missing(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+
+            not_found = MagicMock(status_code=404, text="Not Found")
+            created = MagicMock(status_code=201, text="{}")
+            gw.gh_http.get = AsyncMock(return_value=not_found)  # type: ignore[method-assign]
+            gw.gh_http.post = AsyncMock(return_value=created)  # type: ignore[method-assign]
+
+            self.assertTrue(asyncio.run(gw.ensure_manual_steps_label()))
+            gw.gh_http.get.assert_awaited_once_with(
+                "/repos/stefancyliax/homelab/labels/needs-manual-steps"
+            )
+            gw.gh_http.post.assert_awaited_once_with(
+                "/repos/stefancyliax/homelab/labels",
+                json={
+                    "name": "needs-manual-steps",
+                    "color": "fbca04",
+                    "description": worker.MANUAL_STEPS_LABEL_DESCRIPTION,
+                },
+            )
+
+            # Second call is cached in memory and makes zero API calls
+            self.assertTrue(asyncio.run(gw.ensure_manual_steps_label()))
+            self.assertEqual(gw.gh_http.get.await_count, 1)
+            self.assertEqual(gw.gh_http.post.await_count, 1)
+
+    def test_ensure_manual_steps_label_skips_create_when_already_present(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+
+            ok_resp = MagicMock(status_code=200, text="{}")
+            gw.gh_http.get = AsyncMock(return_value=ok_resp)  # type: ignore[method-assign]
+            gw.gh_http.post = AsyncMock()  # type: ignore[method-assign]
+
+            self.assertTrue(asyncio.run(gw.ensure_manual_steps_label()))
+            gw.gh_http.get.assert_awaited_once_with(
+                "/repos/stefancyliax/homelab/labels/needs-manual-steps"
+            )
+            gw.gh_http.post.assert_not_awaited()
+
+    def test_ensure_manual_steps_label_handles_race_422_and_retries_on_500(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+
+            gw.gh_http.get = AsyncMock(return_value=MagicMock(status_code=500, text="server error"))  # type: ignore[method-assign]
+            gw.gh_http.post = AsyncMock()  # type: ignore[method-assign]
+            self.assertFalse(asyncio.run(gw.ensure_manual_steps_label()))
+            self.assertFalse(gw._manual_steps_label_ensured)
+
+            gw.gh_http.get = AsyncMock(return_value=MagicMock(status_code=404, text="Not Found"))  # type: ignore[method-assign]
+            gw.gh_http.post = AsyncMock(  # type: ignore[method-assign]
+                return_value=MagicMock(status_code=422, text='{"errors":[{"code":"already_exists"}]}')
+            )
+            self.assertTrue(asyncio.run(gw.ensure_manual_steps_label()))
+            self.assertTrue(gw._manual_steps_label_ensured)
+
+    def test_sync_pr_manual_steps_label_add_remove_and_idempotency(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+
+            get_label_resp = MagicMock(status_code=200, text="{}")
+            add_resp = MagicMock(status_code=200, text="[]")
+            del_resp = MagicMock(status_code=204, text="")
+            gw.gh_http.get = AsyncMock(return_value=get_label_resp)  # type: ignore[method-assign]
+            gw.gh_http.post = AsyncMock(return_value=add_resp)  # type: ignore[method-assign]
+            gw.gh_http.delete = AsyncMock(return_value=del_resp)  # type: ignore[method-assign]
+
+            # 1. Adds label when substantive manual steps exist and label is missing
+            pr_needs = {
+                "number": 61,
+                "body": "## Summary\n- SSO\n\n## Manual Steps\n1. Add secret in HAOS.\n",
+                "labels": [],
+            }
+            self.assertTrue(asyncio.run(gw.sync_pr_manual_steps_label(pr_needs)))
+            gw.gh_http.post.assert_awaited_once_with(
+                "/repos/stefancyliax/homelab/issues/61/labels",
+                json={"labels": ["needs-manual-steps"]},
+            )
+            gw.gh_http.delete.assert_not_awaited()
+
+            # 2. Idempotent: skips write when label already matches (present)
+            pr_already_labeled = {
+                "number": 61,
+                "body": "## Summary\n- SSO\n\n## Manual Steps\n1. Add secret in HAOS.\n",
+                "labels": [{"name": "needs-manual-steps"}],
+            }
+            self.assertFalse(asyncio.run(gw.sync_pr_manual_steps_label(pr_already_labeled)))
+            self.assertEqual(gw.gh_http.post.await_count, 1)
+            self.assertEqual(gw.gh_http.delete.await_count, 0)
+
+            # 3. Removes label when a later PR edit clears manual steps
+            pr_cleared = {
+                "number": 61,
+                "body": "## Summary\n- SSO\n\n## Manual Steps\n- None required.\n",
+                "labels": [{"name": "needs-manual-steps"}],
+            }
+            self.assertTrue(asyncio.run(gw.sync_pr_manual_steps_label(pr_cleared)))
+            gw.gh_http.delete.assert_awaited_once_with(
+                "/repos/stefancyliax/homelab/issues/61/labels/needs-manual-steps"
+            )
+
+            # 4. Idempotent: skips write when label already matches (absent)
+            pr_clean = {
+                "number": 62,
+                "body": "## Summary\n- Clean PR\n",
+                "labels": [],
+            }
+            self.assertFalse(asyncio.run(gw.sync_pr_manual_steps_label(pr_clean)))
+            self.assertEqual(gw.gh_http.post.await_count, 1)
+            self.assertEqual(gw.gh_http.delete.await_count, 1)
+
+    def test_poll_once_syncs_label_across_bot_flake_and_human_prs(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            gw._manual_steps_label_ensured = True
+            gw.gh_http.post = AsyncMock(return_value=MagicMock(status_code=200, text="[]"))  # type: ignore[method-assign]
+            gw.gh_http.delete = AsyncMock(return_value=MagicMock(status_code=204, text=""))  # type: ignore[method-assign]
+
+            bot_pr = {
+                "number": 61,
+                "state": "open",
+                "title": "feat: HAOS SSO",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/61",
+                "user": {"login": "bot-stefancyliax"},
+                "body": "## Summary\n- SSO\n\n## Manual Steps\n1. Install hass-oidc-auth.\n",
+                "labels": [],
+                "head": {"sha": "sha61", "ref": "agy/issue-50"},
+            }
+            flake_pr = {
+                "number": 65,
+                "state": "open",
+                "title": "chore(nixos): weekly flake update",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/65",
+                "user": {"login": "bot-stefancyliax"},
+                "body": "## Operational Notes / Manual Steps\n- Reboot nodes after kernel bump.\n",
+                "labels": [],
+                "head": {"sha": "sha65", "ref": "chore/flake-update"},
+            }
+            human_pr_cleared = {
+                "number": 66,
+                "state": "open",
+                "title": "docs: cleanup",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/66",
+                "user": {"login": "stefancyliax"},
+                "body": "## Summary\n- Docs only.\n",
+                "labels": [{"name": "needs-manual-steps"}],
+                "head": {"sha": "sha66", "ref": "stefan/docs"},
+            }
+            external_pr = {
+                "number": 67,
+                "state": "open",
+                "title": "external",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/67",
+                "user": {"login": "external-user"},
+                "body": "## Manual Steps\n1. Run something.\n",
+                "labels": [],
+                "head": {"sha": "sha67", "ref": "ext/pr"},
+            }
+            for pr_num, sha in ((61, "sha61"), (65, "sha65"), (66, "sha66")):
+                gw.state.items[f"pr:{pr_num}"] = {"pr_number": pr_num, "last_reviewed_sha": sha}
+
+            responses: dict[str, Any] = {
+                "/repos/stefancyliax/homelab/issues": [],
+                "/repos/stefancyliax/homelab/issues/comments": [],
+                "/repos/stefancyliax/homelab/pulls/comments": [],
+                "/repos/stefancyliax/homelab/pulls": [bot_pr, flake_pr, human_pr_cleared, external_pr],
+            }
+            gw.gh_get = AsyncMock(side_effect=lambda path, **_kw: responses.get(path))  # type: ignore[method-assign]
+
+            asyncio.run(gw.poll_once())
+
+            posted_paths = [c.args[0] for c in gw.gh_http.post.await_args_list]
+            self.assertEqual(
+                posted_paths,
+                [
+                    "/repos/stefancyliax/homelab/issues/61/labels",
+                    "/repos/stefancyliax/homelab/issues/65/labels",
+                ],
+            )
+            gw.gh_http.delete.assert_awaited_once_with(
+                "/repos/stefancyliax/homelab/issues/66/labels/needs-manual-steps"
+            )
+
 if __name__ == "__main__":
     unittest.main()

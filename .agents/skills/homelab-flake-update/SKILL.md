@@ -118,3 +118,8 @@ chore(nixos): weekly flake update (YYYY-MM-DD)
 - <Reboots expected, `gpu-worker` uncached CUDA compile notice, `github-runner` release notes / 30-day window, or "None required.">
 <<<END_PR_BODY>>>
 ```
+
+Keep the exact `## Operational Notes / Manual Steps` heading in every flake-update PR. `agy-github-worker` reads this section to sync the yellow `needs-manual-steps` label across open PRs:
+
+- List pending node reboots, local `gpu-worker` CUDA builds, `github-runner` merge windows, or other manual actions under this heading.
+- Write `- None required.` when no reboots or manual actions apply.
