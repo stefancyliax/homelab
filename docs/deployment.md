@@ -174,6 +174,31 @@ A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner in
 7. Deploy `agent-tools-stack/executor-apps/homelab-canary/` to `Executor` and link the `Proxmox Vault Canary` app account.
 8. Verify `http://10.1.23.208:18081/health` returns HTTP `200`, then power `canary-node` off.
 
+### GitHub Issue & PR Worker (`agy-github-worker`)
+
+`agent-node` runs `agy-github-worker` declaratively through `NixOS/modules/agy-github-worker.nix`. The worker orchestrates three specialized role skills (`homelab-spec`, `homelab-implement`, and `homelab-review-risk`) plus deterministic checks in `worker.py`:
+
+- **Spec (`gemini-4-neon-high`):** Runs read-only in `bwrap` as `bot-stefancyliax` to clarify issues and score `Entropy` (`0–10`).
+- **Implementation (`gemini-4-neon-high`):** Runs in an isolated Git worktree as `bot-stefancyliax` once `Entropy` reaches `0/10`, on every `stefancyliax` comment on bot PRs, and on `@bot-stefancyliax` mentions on manual PRs.
+- **Deterministic checks (`worker.py`):** Runs `./NixOS/check-nodes.sh` (for `NixOS/` edits), `pytest`, `python3 -m py_compile`, and `bash -n`. Failures feed back to Implementation up to `MAX_FIX_LOOPS` (`3`).
+- **Review & Risk (`claude-opus-5-5-high`):** Runs in a fresh `bwrap` read-only session on every new commit (`pr.head.sha`) on open PRs. On quota or capacity errors (`429`, `quota`, `RESOURCE_EXHAUSTED`, `rate limit`, `capacity`, `overloaded`), `worker.py` retries once with `gemini-4-neon-xhigh` and records the fallback in the review header and Check Run summary.
+- **GitHub App (`homelab-reviewer[bot]`):** `worker.py` signs local JWTs from `/run/agenix/gh-app-reviewer` (`PyJWT` + `cryptography`) and mints 1-hour installation tokens with webhooks disabled. It submits native PR reviews (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`) and emits a `Review & Risk` Check Run with an independent `Risk` score (`0–10`). `REQUEST_CHANGES` on `bot-stefancyliax` PRs triggers up to `3` automatic fix loops before escalating to `@stefancyliax`.
+
+#### Provisioning the `homelab-reviewer` GitHub App
+
+1. Open GitHub **Settings → Developer settings → GitHub Apps → New GitHub App**.
+2. Name the app `homelab-reviewer` (or a unique slug) and disable **Webhook → Active**.
+3. Set repository permissions: `Contents: Read`, `Pull requests: Read & Write`, and `Checks: Read & Write`.
+4. Create the app, note its numeric **App ID**, and generate a private `.pem` key.
+5. Install the app on `stefancyliax/homelab`.
+6. Encrypt the `.pem` key with `Agenix`:
+   ```bash
+   cd NixOS
+   nix run github:ryantm/agenix -- -e secrets/gh-app-reviewer.age < /path/to/homelab-reviewer.private-key.pem
+   ```
+7. Set `GH_APP_REVIEWER_ID` to the numeric App ID in `NixOS/modules/agy-github-worker.nix`.
+8. Commit and push `NixOS/secrets/gh-app-reviewer.age` and `NixOS/modules/agy-github-worker.nix` to `main` so `Comin` deploys them to `agent-node`.
+
 ### Self-Hosted Runner
 
 The runner is defined in `modules/github-runner.nix` and deployed to the `runner-node` VM by Comin. It registers itself with the repository under the labels `self-hosted` and `nixos`.

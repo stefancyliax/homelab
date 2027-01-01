@@ -40,6 +40,8 @@ in
   "secrets/kb-backup-deploy-key.age".publicKeys = users ++ [ agent-node ];
   # GitHub CLI hosts.yml (`bot-stefancyliax`, Classic PAT with `repo` scope) for kay on agent-node
   "secrets/kay-gh-hosts.age".publicKeys = users ++ [ agent-node ];
+  # GitHub App private key (.pem) for homelab-reviewer[bot] on agent-node
+  "secrets/gh-app-reviewer.age".publicKeys = users ++ [ agent-node ];
   # Personal GitHub CLI hosts.yml for stefan on dev-node
   "secrets/dev-gh-hosts.age".publicKeys = users ++ [ dev-node ];
   
