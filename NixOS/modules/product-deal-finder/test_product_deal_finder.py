@@ -170,7 +170,7 @@ class WatchlistCliTests(unittest.TestCase):
             self.assertEqual(updated["item"]["target_type"], "relative")
             self.assertIsNone(updated["item"]["max_price_eur"])
             self.assertEqual(updated["item"]["condition"], "used")
-            self.assertEqual(updated["item"]["min_discount_pct"], 5.0)
+            self.assertIsNone(updated["item"]["min_discount_pct"])
 
             shown = self._run_cli(state_dir, ["show"], env=env)
             self.assertEqual(shown["item"]["id"], "deal-1")
@@ -184,6 +184,148 @@ class WatchlistCliTests(unittest.TestCase):
 
             listed = self._run_cli(state_dir, ["list"])
             self.assertEqual(listed["count"], 0)
+
+    def test_paused_lookup_intake_and_on_demand_activation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            env = {
+                "MATRIX_ROOM_ID": "!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw",
+                "MATRIX_THREAD_ROOT": "$thread-lookup-1",
+                "MATRIX_EVENT_ID": "$thread-lookup-1",
+            }
+            # Lookup-only intake: no price target -> stored paused with baseline and offer history
+            added = self._run_cli(
+                state_dir,
+                [
+                    "add",
+                    "--name",
+                    "Nintendo Switch Pro Controller",
+                    "--offer-price",
+                    "120,00 €",
+                    "--offer-merchant",
+                    "MediaMarkt",
+                    "--offer-title",
+                    "Nintendo Switch Pro Controller Schwarz",
+                    "--offer-url",
+                    "https://www.mediamarkt.de/de/product/pro-controller?utm_source=idealo",
+                    "--offer-shipping",
+                    "4.99",
+                ],
+                env=env,
+            )
+            self.assertEqual(added["status"], "added")
+            item = added["item"]
+            self.assertEqual(item["target_type"], "none")
+            self.assertEqual(item["status"], "paused")
+            self.assertEqual(item["baseline_price_eur"], 120.0)
+            self.assertIsNone(item["max_price_eur"])
+            self.assertIsNone(item["min_discount_pct"])
+            self.assertEqual(added["recorded_offer"]["price_eur"], 120.0)
+            self.assertEqual(added["recorded_offer"]["shipping_eur"], 4.99)
+
+            shown = self._run_cli(state_dir, ["show"], env=env)
+            self.assertEqual(shown["reported_offers_count"], 1)
+            self.assertEqual(shown["reported_offers"][0]["lowest_reported_price_eur"], 120.0)
+
+            # Cannot resume scheduled checks without a price target
+            with mock.patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(ValueError):
+                    watchlist.main(["--state-dir", str(state_dir), "resume"])
+
+            # Follow-up in thread ("billiger") auto-activates with strict below-baseline matching
+            activated = self._run_cli(
+                state_dir,
+                ["update", "--target-type", "billiger"],
+                env=env,
+            )
+            self.assertEqual(activated["item"]["status"], "active")
+            self.assertEqual(activated["item"]["target_type"], "relative")
+            self.assertEqual(activated["item"]["baseline_price_eur"], 120.0)
+            self.assertIsNone(activated["item"]["min_discount_pct"])
+
+            # Explicit percentage update ("10% billiger")
+            pct_updated = self._run_cli(
+                state_dir,
+                ["update", "--min-discount", "10"],
+                env=env,
+            )
+            self.assertEqual(pct_updated["item"]["min_discount_pct"], 10.0)
+
+            # Switching to fixed limit clears min_discount_pct
+            fixed = self._run_cli(
+                state_dir,
+                ["update", "--max-price", "100 Euro"],
+                env=env,
+            )
+            self.assertEqual(fixed["item"]["target_type"], "fixed")
+            self.assertEqual(fixed["item"]["max_price_eur"], 100.0)
+            self.assertIsNone(fixed["item"]["min_discount_pct"])
+
+    def test_immediate_activation_and_record_offer_subcommand(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            env = {
+                "MATRIX_ROOM_ID": "!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw",
+                "MATRIX_THREAD_ROOT": "$thread-immediate-1",
+                "MATRIX_EVENT_ID": "$thread-immediate-1",
+            }
+            added = self._run_cli(
+                state_dir,
+                [
+                    "add",
+                    "--name",
+                    "Garmin Forerunner 265",
+                    "--target-type",
+                    "billiger",
+                    "--offer-price",
+                    "399",
+                    "--offer-merchant",
+                    "Amazon",
+                    "--offer-url",
+                    "https://www.amazon.de/dp/B0BX123456",
+                ],
+                env=env,
+            )
+            self.assertEqual(added["item"]["status"], "active")
+            self.assertEqual(added["item"]["target_type"], "relative")
+            self.assertEqual(added["item"]["baseline_price_eur"], 399.0)
+            self.assertIsNone(added["item"]["min_discount_pct"])
+
+            # Standalone record-offer lowers baseline when cheaper offer is observed
+            rec1 = self._run_cli(
+                state_dir,
+                [
+                    "record-offer",
+                    "--price",
+                    "379.50",
+                    "--merchant",
+                    "Otto",
+                    "--url",
+                    "https://www.otto.de/p/garmin-265",
+                ],
+                env=env,
+            )
+            self.assertEqual(rec1["status"], "recorded")
+            self.assertEqual(rec1["item"]["baseline_price_eur"], 379.5)
+
+            # Higher offer does not raise baseline unless --replace-baseline is passed
+            rec2 = self._run_cli(
+                state_dir,
+                [
+                    "record-offer",
+                    "--price",
+                    "410.00",
+                    "--merchant",
+                    "Saturn",
+                    "--url",
+                    "https://www.saturn.de/p/garmin-265",
+                ],
+                env=env,
+            )
+            self.assertEqual(rec2["item"]["baseline_price_eur"], 379.5)
+
+            shown = self._run_cli(state_dir, ["show"], env=env)
+            self.assertEqual(shown["reported_offers_count"], 3)
 
 
 class PriceRulesAndDeduplicationTests(unittest.TestCase):
@@ -272,11 +414,124 @@ class PriceRulesAndDeduplicationTests(unittest.TestCase):
         self.assertEqual(res["accepted"][1]["discount_pct"], 5.0)
         self.assertEqual(len(res["rejected"]), 1)
 
-        # Missing market price rejects all relative offers
+        # Missing market price rejects all relative offers without a baseline
         res_no_market = watchlist.filter_and_deduplicate_offers(
             item, offers, history, market_price_eur=None
         )
         self.assertEqual(len(res_no_market["accepted"]), 0)
+
+    def test_strict_below_baseline_billiger_rule(self) -> None:
+        item = {
+            "id": "deal-3",
+            "name": "Bose QC Ultra",
+            "condition": "new",
+            "target_type": "relative",
+            "baseline_price_eur": 120.0,
+            "min_discount_pct": None,
+        }
+        history = {"version": 1, "products": {}}
+        offers = [
+            # Equal to baseline -> rejected
+            {
+                "title": "Bose QC Ultra",
+                "merchant": "Shop A",
+                "price_eur": 120.0,
+                "shipping_eur": 0.0,
+                "condition": "new",
+                "url": "https://shop-a.de/bose",
+            },
+            # Strictly below baseline by 1 cent (shipping excluded) -> accepted without market price
+            {
+                "title": "Bose QC Ultra",
+                "merchant": "Shop B",
+                "price_eur": 119.99,
+                "shipping_eur": 6.99,
+                "condition": "new",
+                "url": "https://shop-b.de/bose",
+            },
+            # Above baseline -> rejected
+            {
+                "title": "Bose QC Ultra",
+                "merchant": "Shop C",
+                "price_eur": 125.0,
+                "condition": "new",
+                "url": "https://shop-c.de/bose",
+            },
+        ]
+        res = watchlist.filter_and_deduplicate_offers(
+            item, offers, history, market_price_eur=None
+        )
+        self.assertEqual([o["price_eur"] for o in res["accepted"]], [119.99])
+        self.assertEqual(res["accepted"][0]["price_rule_reason"], "below_baseline")
+        self.assertEqual(len(res["rejected"]), 2)
+
+    def test_explicit_discount_pct_applies_to_baseline_when_anchored(self) -> None:
+        item = {
+            "id": "deal-4",
+            "name": "Bose QC Ultra",
+            "condition": "new",
+            "target_type": "relative",
+            "baseline_price_eur": 120.0,
+            "min_discount_pct": 10.0,
+        }
+        history = {"version": 1, "products": {}}
+        offers = [
+            # 8.33% off 120 -> rejected
+            {
+                "title": "Bose QC Ultra",
+                "merchant": "Shop A",
+                "price_eur": 110.0,
+                "condition": "new",
+                "url": "https://shop-a.de/bose",
+            },
+            # Exactly 10% off 120 -> accepted
+            {
+                "title": "Bose QC Ultra",
+                "merchant": "Shop B",
+                "price_eur": 108.0,
+                "condition": "new",
+                "url": "https://shop-b.de/bose",
+            },
+        ]
+        res = watchlist.filter_and_deduplicate_offers(
+            item, offers, history, market_price_eur=None
+        )
+        self.assertEqual([o["price_eur"] for o in res["accepted"]], [108.0])
+        self.assertEqual(res["accepted"][0]["price_rule_reason"], "below_baseline_discount")
+        self.assertEqual(res["accepted"][0]["discount_pct"], 10.0)
+        self.assertEqual(len(res["rejected"]), 1)
+
+    def test_relative_without_baseline_and_none_discount_defaults_to_5_pct_market(self) -> None:
+        item = {
+            "id": "deal-5",
+            "name": "Vintage Lens",
+            "condition": "used",
+            "target_type": "relative",
+            "baseline_price_eur": None,
+            "min_discount_pct": None,
+        }
+        history = {"version": 1, "products": {}}
+        offers = [
+            {
+                "title": "Vintage Lens",
+                "merchant": "eBay",
+                "price_eur": 192.0,
+                "condition": "used",
+                "url": "https://www.ebay.de/itm/555555555",
+            },
+            {
+                "title": "Vintage Lens",
+                "merchant": "eBay",
+                "price_eur": 190.0,
+                "condition": "used",
+                "url": "https://www.ebay.de/itm/666666666",
+            },
+        ]
+        res = watchlist.filter_and_deduplicate_offers(
+            item, offers, history, market_price_eur=200.0
+        )
+        self.assertEqual([o["price_eur"] for o in res["accepted"]], [190.0])
+        self.assertEqual(res["accepted"][0]["price_rule_reason"], "below_market_threshold")
 
     def test_deduplication_reports_only_new_or_lower_price(self) -> None:
         item = {
@@ -489,6 +744,162 @@ class RunnerAndThreadPayloadTests(unittest.TestCase):
             self.assertEqual(errors2, [])
             self.assertEqual(len(results2), 2)
             self.assertEqual(sent_messages, [])
+
+    def test_runner_skips_none_target_dedups_initial_offer_and_updates_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            env = {
+                "MATRIX_ROOM_ID": "!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw",
+                "MATRIX_THREAD_ROOT": "$root-billiger",
+                "MATRIX_EVENT_ID": "$root-billiger",
+            }
+            # Add active strict below-baseline item with initial offer at 120 EUR
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=False), contextlib.redirect_stdout(buf):
+                rc = watchlist.main(
+                    [
+                        "--state-dir",
+                        str(state_dir),
+                        "add",
+                        "--name",
+                        "Anker Powerbank",
+                        "--target-type",
+                        "billiger",
+                        "--offer-price",
+                        "120.00",
+                        "--offer-merchant",
+                        "Shop A",
+                        "--offer-url",
+                        "https://shop-a.de/anker?utm_source=intake",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+
+            # Add lookup-only item (paused, target_type=none) -> must never be checked
+            env_lookup = {
+                "MATRIX_ROOM_ID": "!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw",
+                "MATRIX_THREAD_ROOT": "$root-lookup",
+                "MATRIX_EVENT_ID": "$root-lookup",
+            }
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, env_lookup, clear=False), contextlib.redirect_stdout(buf):
+                rc = watchlist.main(
+                    [
+                        "--state-dir",
+                        str(state_dir),
+                        "add",
+                        "--name",
+                        "Lookup Only Item",
+                        "--offer-price",
+                        "50.00",
+                        "--offer-merchant",
+                        "Shop Z",
+                        "--offer-url",
+                        "https://shop-z.de/item",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+
+            cfg = runner.Config(
+                agy_bin="/home/kay/.local/bin/agy",
+                bwrap_bin=None,
+                agy_project="Homelab",
+                agy_model="gemini-helium-medium",
+                agy_timeout="10m",
+                subprocess_timeout=720.0,
+                work_dir=state_dir,
+                state_dir=state_dir,
+                matrix_homeserver="http://127.0.0.1:8008",
+                matrix_access_token="token",
+                default_matrix_room_id="!k0SHjtydwY1hXPK4Di1F2cHKK6AD1rlIiI-pbhvEHrw",
+            )
+
+            scenarios = [
+                # Run 1: exact same initial offer at 120 EUR -> rejected / deduped, stays silent
+                [
+                    {
+                        "title": "Anker Powerbank",
+                        "merchant": "Shop A",
+                        "price_eur": 120.0,
+                        "condition": "new",
+                        "url": "https://www.shop-a.de/anker?gclid=123",
+                    }
+                ],
+                # Run 2: cheaper offer at 112 EUR -> notifies and lowers baseline to 112 EUR
+                [
+                    {
+                        "title": "Anker Powerbank",
+                        "merchant": "Shop B",
+                        "price_eur": 112.0,
+                        "shipping_eur": 0.0,
+                        "condition": "new",
+                        "url": "https://shop-b.de/anker",
+                    }
+                ],
+                # Run 3: another shop at 115 EUR -> above updated baseline 112 EUR, stays silent
+                [
+                    {
+                        "title": "Anker Powerbank",
+                        "merchant": "Shop C",
+                        "price_eur": 115.0,
+                        "condition": "new",
+                        "url": "https://shop-c.de/anker",
+                    }
+                ],
+            ]
+            run_idx = {"i": 0}
+            prompts_seen: list[str] = []
+            sent_messages: list[tuple[str, str, str]] = []
+
+            def fake_agy(_cfg, prompt: str) -> runner.AgyResult:
+                prompts_seen.append(prompt)
+                self.assertIn("Product ID: deal-1", prompt)
+                self.assertNotIn("Lookup Only Item", prompt)
+                offers = scenarios[run_idx["i"]]
+                return runner.AgyResult(
+                    response=json.dumps({"product_id": "deal-1", "offers": offers}),
+                    conversation_id=f"c-{run_idx['i']}",
+                    status="OK",
+                )
+
+            def fake_send(_cfg, room_id: str, thread_root: str, plain_body: str, _html: str) -> str:
+                sent_messages.append((room_id, thread_root, plain_body))
+                return "$sent-baseline"
+
+            # Run 1: silent
+            results1, errors1 = runner.run_all_checks(
+                cfg, local_date="2027-01-01", agy_runner=fake_agy, matrix_sender=fake_send
+            )
+            self.assertEqual(errors1, [])
+            self.assertEqual(len(results1), 1)
+            self.assertEqual(sent_messages, [])
+            self.assertIn("strictly cheaper than 120.00 EUR", prompts_seen[-1])
+
+            # Run 2: notified at 112.00 EUR, baseline updates to 112.00
+            run_idx["i"] = 1
+            results2, errors2 = runner.run_all_checks(
+                cfg, local_date="2027-01-01", agy_runner=fake_agy, matrix_sender=fake_send
+            )
+            self.assertEqual(errors2, [])
+            self.assertEqual(len(sent_messages), 1)
+            self.assertIn("< 120.00 EUR excl. shipping (baseline", sent_messages[0][2])
+            self.assertIn("112.00 EUR", sent_messages[0][2])
+            self.assertIn("vs baseline", sent_messages[0][2])
+
+            saved = watchlist.load_watchlist(state_dir)
+            deal1 = watchlist.find_item(saved["items"], item_id="deal-1")
+            assert deal1 is not None
+            self.assertEqual(deal1["baseline_price_eur"], 112.0)
+
+            # Run 3: 115 EUR rejected against updated baseline 112 EUR
+            sent_messages.clear()
+            run_idx["i"] = 2
+            results3, errors3 = runner.run_all_checks(
+                cfg, local_date="2027-01-01", agy_runner=fake_agy, matrix_sender=fake_send
+            )
+            self.assertEqual(errors3, [])
+            self.assertEqual(sent_messages, [])
+            self.assertIn("strictly cheaper than 112.00 EUR", prompts_seen[-1])
 
 
 if __name__ == "__main__":
