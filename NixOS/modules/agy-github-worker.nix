@@ -70,8 +70,8 @@ in
       GITHUB_BOT_USER = "bot-stefancyliax";
       GITHUB_ALLOWED_ACTOR = "stefancyliax";
       GH_HOSTS_FILE = ghHostsPath;
-      # Set the numeric GitHub App ID after creating `homelab-reviewer` on GitHub.
-      GH_APP_REVIEWER_ID = "";
+      # GitHub App ID for `homelab-reviewer[bot]`.
+      GH_APP_REVIEWER_ID = "6497688";
       GH_APP_REVIEWER_PRIVATE_KEY_FILE = ghAppKeyPath;
       REPO_DIR = repoDir;
       STATE_DIR = "/home/kay/.local/state/agy-github-worker";
