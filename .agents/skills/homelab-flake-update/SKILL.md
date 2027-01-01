@@ -42,8 +42,8 @@ Cross-check every changed input and component against these real setup quirks:
    - **`garage`:** Minor updates arrive safely with `nixpkgs`; flag any major version change or schema/migration note (`pkgs.garage_2`).
 5. **`storage-node` & `frigate-node` (`NixOS/modules/intel-igpu.nix`, `services-node` Samba):**
    - Check Intel iGPU (`i915` / VAAPI / firmware), btrfs/XFS tooling, and Samba (`services-node` `paperless-consume` & `grimmory-bookdrop` shares).
-6. **`agent-node` (`nixpkgs-claude`):**
-   - Check `obsidian-headless` (`agent-node`), `python311` / `nix-ld` (`modules/hermes.nix`), and note any `documentation.doc` or Python build quirks.
+6. **`agent-node`, `dev-node` & `nuc` (`nixpkgs-agents`):**
+   - Check `antigravity-cli` (`agent-node`, `dev-node`, `nuc`), `obsidian-headless` (`agent-node`), and `python311` / `nix-ld` (`modules/hermes.nix`). Note any `documentation.doc` or Python build quirks.
 7. **New `config.warnings` / failed assertions / `./NixOS/check-nodes.sh` failures:**
    - Explain every newly introduced NixOS warning and its concrete fix path.
    - If `./NixOS/check-nodes.sh` failed, diagnose the exact root cause from the error trace, list which nodes failed, and suggest the concrete fix (noting `@bot-stefancyliax` can be mentioned on the PR to apply a fix).
@@ -64,7 +64,7 @@ After `updater.py` opens the PR and `nixos-check.yml` (`check`) passes on `runne
 
 Score the risk of merging this flake update to `main` (remembering Comin rolls it out automatically to every online node within 60 seconds):
 
-- **`1–2` (Very Low):** Leaf CLI/tool patch bumps only (e.g., `obsidian-headless`, minor utilities); no core OS, kernel, driver, or service bumps; zero new warnings; all nodes evaluate cleanly.
+- **`1–2` (Very Low):** Leaf CLI/tool patch bumps only (e.g., `antigravity-cli`, `obsidian-headless`, minor utilities); no core OS, kernel, driver, or service bumps; zero new warnings; all nodes evaluate cleanly.
 - **`3–4` (Low):** Routine `nixos-26.05` security/patch updates (e.g., kernel patch release, minor bugfix bumps); no config-sensitive service changes; zero new warnings; all nodes evaluate cleanly.
 - **`5–6` (Moderate):** Minor version bumps to core services (`docker`, `tailscale`, `alloy`, `cadvisor`, `comin`, `samba`, `garage`, `github-runner`) or `nixpkgs-unstable` bump triggering a `gpu-worker` CUDA rebuild of `llama-cpp` / `llama-swap` update; all nodes evaluate cleanly.
 - **`7–8` (High):** Kernel minor/major series change, Nvidia driver major bump, `systemd` or `glibc` major update, newly introduced NixOS deprecation `config.warnings`, or notable upstream behavioral changes in core infra (`comin`, `agenix`, Docker/cAdvisor, Tailscale, `llama-swap`).

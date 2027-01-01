@@ -76,7 +76,7 @@ class BridgeEnvTests(unittest.TestCase):
         self.assertEqual(env["MATRIX_THREAD_ROOT"], "$root123")
         self.assertEqual(env["MATRIX_EVENT_ID"], "$event456")
         self.assertEqual(env["EXISTING"], "1")
-        self.assertTrue(env["PATH"].startswith("/home/kay/.local/bin:/run/current-system/sw/bin:"))
+        self.assertTrue(env["PATH"].startswith("/run/current-system/sw/bin:/home/kay/.local/bin:"))
 
     def test_run_agy_passes_matrix_env_to_subprocess(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,7 +96,7 @@ class BridgeEnvTests(unittest.TestCase):
                 allowed_user="@stefan:example",
                 speaches_url="http://127.0.0.1:8000/v1/audio/transcriptions",
                 speaches_model="whisper",
-                agy_bin="/home/kay/.local/bin/agy",
+                agy_bin="/run/current-system/sw/bin/agy",
                 rooms={route.room_id: route},
                 state_dir=tmp_path / "state",
                 media_dir=tmp_path / "media",

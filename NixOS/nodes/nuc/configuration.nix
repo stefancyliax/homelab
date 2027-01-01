@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, pkgs-agents, ... }:
 
 {
   imports = [
@@ -57,10 +57,19 @@
   # The tools for them (v4l-utils, esptool, ...) come from nix-shell when needed.
   users.users.stefan.extraGroups = [ "video" "dialout" ];
 
-  # Development and hardware inspection tools.
+  # Development and hardware inspection tools. `antigravity-cli` comes from its own
+  # nixos-unstable input (`nixpkgs-agents`) because it ships new versions faster than
+  # stable and cannot self-update from the Nix store. Bump with `nix flake update nixpkgs-agents`.
   environment.systemPackages = [
     pkgs.git
+    pkgs-agents.antigravity-cli
     pkgs.ethtool
     pkgs.lm_sensors # `sensors`, to see which chips and fans the board exposes
   ];
+
+  # Declarative Antigravity Remote Control daemon; skipped until `stefan` signs in with `agy`.
+  services.agy-remote-control = {
+    enable = true;
+    user = "stefan";
+  };
 }

@@ -74,7 +74,7 @@
         "type": "github"
       }
     },
-    "nixpkgs-claude": {
+    "nixpkgs-agents": {
       "locked": {
         "lastModified": 1798271609,
         "narHash": "sha256-RyqXT19cGiIB62mtaHsO+FqelbvC+LbF0q211xQyCxY=",
@@ -143,7 +143,7 @@
         "agenix": "agenix",
         "comin": "comin",
         "nixpkgs": "nixpkgs_2",
-        "nixpkgs-claude": "nixpkgs-claude",
+        "nixpkgs-agents": "nixpkgs-agents",
         "nixpkgs-runner": "nixpkgs-runner",
         "nixpkgs-unstable": "nixpkgs-unstable"
       }

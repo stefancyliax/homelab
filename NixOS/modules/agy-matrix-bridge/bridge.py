@@ -195,7 +195,7 @@ class Config:
             speaches_model=os.environ.get(
                 "SPEACHES_MODEL", "deepdml/faster-whisper-large-v3-turbo-ct2"
             ),
-            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
             rooms=rooms,
             state_dir=state_dir,
             media_dir=media_dir,
@@ -549,7 +549,7 @@ def build_agy_env(
 ) -> dict[str, str]:
     """Build subprocess environment for `agy -p` with Matrix thread metadata."""
     env = dict(base_env) if base_env is not None else os.environ.copy()
-    env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+    env["PATH"] = f"/run/current-system/sw/bin:/home/kay/.local/bin:{env.get('PATH', '')}"
     if room_id:
         env["MATRIX_ROOM_ID"] = room_id
     if thread_root:

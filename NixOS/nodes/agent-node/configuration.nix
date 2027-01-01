@@ -1,4 +1,4 @@
-{ config, lib, pkgs, pkgs-claude, ... }:
+{ config, lib, pkgs, pkgs-agents, ... }:
 
 let
   # Notify ntfy on failure of a scheduled knowledgebase agent run.
@@ -23,8 +23,8 @@ let
       Group = "kay";
       WorkingDirectory = "/home/kay/knowledgebase";
       ExecStart = toString (pkgs.writeShellScript "kb-${name}" ''
-        export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
-        exec ${lib.optionalString guardInbox ''${pkgs.python3}/bin/python3 ${./kb_triage_guard.py} --inbox-dir "/home/kay/knowledgebase/00 Inbox" -- ''}/home/kay/.local/bin/agy \
+        export PATH="/run/current-system/sw/bin:/home/kay/.local/bin:$PATH"
+        exec ${lib.optionalString guardInbox ''${pkgs.python3}/bin/python3 ${./kb_triage_guard.py} --inbox-dir "/home/kay/knowledgebase/00 Inbox" -- ''}${pkgs-agents.antigravity-cli}/bin/agy \
           --project Knowledgebase \
           --model gemini-helium-medium \
           --dangerously-skip-permissions \
@@ -66,7 +66,7 @@ let
       exit 0
     fi
 
-    export PATH="/home/kay/.local/bin:/run/current-system/sw/bin:$PATH"
+    export PATH="/run/current-system/sw/bin:/home/kay/.local/bin:$PATH"
     export GIT_TERMINAL_PROMPT=0
     export GIT_SSH_COMMAND="${pkgs.openssh}/bin/ssh -o BatchMode=yes"
 
@@ -217,19 +217,25 @@ in
   # user service (`hermes gateway install`), kept alive by linger. Its uv-managed Python
   # needs nix-ld, which modules/hermes.nix enables.
 
-  # ── Antigravity (agy) ───────────────────────────────────────────────────────────────
-  # Not in this config: installed upstream as kay
-  # (`curl -fsSL https://antigravity.google/cli/install.sh | bash`, into ~/.local/bin/agy)
-  # so its built-in background auto-updater keeps it current without waiting on
-  # nixpkgs-claude. Its prebuilt binary runs through nix-ld (modules/hermes.nix).
+  # ── Antigravity (agy) & local user tools ────────────────────────────────────────────
+  # Antigravity (`agy`) comes declaratively from `pkgs-agents.antigravity-cli` and runs
+  # Remote Control as a NixOS systemd service (`agy-remote-control.service`).
+  # Keep `~/.local/bin` on PATH for Hermes and `uv` user tools.
   environment.localBinInPath = true;
+
+  services.agy-remote-control = {
+    enable = true;
+    user = "kay";
+    extraPath = [ "/home/kay/.local" ];
+  };
 
   # ── Agent tooling ───────────────────────────────────────────────────────────────────
   # The dev tools for the agents (nix-ld, node, python, ...) come from modules/hermes.nix.
+  # Both packages come from the `nixpkgs-agents` input (`nixos-unstable`).
+  # Bump with `nix flake update nixpkgs-agents`.
   environment.systemPackages = [
-    # Obsidian Sync without the desktop app (`ob` CLI). Only in nixos-unstable so far,
-    # so it comes from the nixpkgs-claude input. Bump with `nix flake update nixpkgs-claude`.
-    pkgs-claude.obsidian-headless
+    pkgs-agents.antigravity-cli
+    pkgs-agents.obsidian-headless
   ];
 
   # ── Obsidian vault ──────────────────────────────────────────────────────────────────
@@ -249,7 +255,7 @@ in
       User = "kay";
       Group = "kay";
       WorkingDirectory = "/home/kay/knowledgebase";
-      ExecStart = "${pkgs-claude.obsidian-headless}/bin/ob sync --path /home/kay/knowledgebase --continuous";
+      ExecStart = "${pkgs-agents.obsidian-headless}/bin/ob sync --path /home/kay/knowledgebase --continuous";
       Restart = "on-failure";
       RestartSec = 30;
     };

@@ -87,7 +87,7 @@ class Config:
         timeout_str = os.environ.get("AGY_TIMEOUT", "10m").strip() or "10m"
         project_raw = os.environ.get("AGY_PROJECT", "Homelab").strip()
         return cls(
-            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
             bwrap_bin=os.environ.get("BWRAP_BIN", "").strip() or None,
             agy_project=project_raw or None,
             agy_model=os.environ.get("AGY_MODEL", "gemini-helium-medium").strip()
@@ -326,7 +326,7 @@ def build_agy_command(config: Config, prompt: str) -> list[str]:
 def run_agy(config: Config, prompt: str) -> AgyResult:
     cmd = build_agy_command(config, prompt)
     env = os.environ.copy()
-    env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+    env["PATH"] = f"/run/current-system/sw/bin:/home/kay/.local/bin:{env.get('PATH', '')}"
 
     LOG.info(
         "Running agy deal check (project=%s, model=%s, timeout=%s)",

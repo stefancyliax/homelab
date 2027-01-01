@@ -168,10 +168,10 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [ ] **`frigate-node` / `frigate-stack`:** NixOS VM on `phil` with Iris Xe and the 512 GB SanDisk SSD passed through (SMART checked on 2026-10-09: no errors, about 3% wear; detach it from `services-node` first) and a NIC on the IoT VLAN; ballooning disabled; OpenVINO detector; 1–2 cameras with motion/event-based retention sized to the SSD; Home Assistant integration; ntfy `homelab-security`; Authelia forward_auth.
 - [x] **`agent-node` headless check:** Obsidian Sync has an official headless client (`obsidian-headless`); Antigravity runs as its terminal agent (`agy`) and is reached through Antigravity Remote Control.
 - [ ] **`agent-node`:** Headless NixOS VM on `vault` where Antigravity and Hermes run all the time as the shared user `kay`, reached through Antigravity Remote Control and Matrix. With the repos, the Obsidian vault (Obsidian Sync) and systemd timers for the maintenance flows. See [architecture.md](docs/architecture.md#agent-node-nixos-vm).
-    - [x] In the config: the `kay` user, `obsidian-headless` from `nixpkgs-claude`.
+    - [x] In the config: the `kay` user, `antigravity-cli` and `obsidian-headless` from `nixpkgs-agents`.
     - [x] Decided against Claude Code on this node; `claude-code` removed from `nodes/agent-node/configuration.nix`.
     - [ ] Hermes installed upstream as `kay` (`scripts/install.sh` into `~/.hermes`, not from Nix, so `hermes plugins install` and `hermes update` work), with its gateway as `kay`'s systemd user service (`hermes gateway install`). Nous Portal as provider.
-    - [x] Antigravity (`agy`) installed upstream as `kay` (`curl -fsSL https://antigravity.google/cli/install.sh | bash`, into `~/.local/bin/agy`, not from Nix, so its built-in background auto-updater works), logged in, and Remote Control running as `kay`'s systemd user service (`agy remote-control start --name agent-node`).
+    - [x] Antigravity (`agy`) installed declaratively from `pkgs-agents.antigravity-cli` (`nixpkgs-agents`), with Remote Control managed by `agy-remote-control.service` (`NixOS/modules/agy-remote-control.nix`) and all `agent-node` services wired to the Nix store binary.
     - [x] Global ASD-STE100 writing rule: `nodes/agent-node/configuration.nix` symlinks `nodes/agent-node/agy-rules/asd-ste100.md` to `/home/kay/.gemini/config/rules/asd-ste100.md` for all `agy` outputs on `agent-node`. The rule applies pragmatic STE rules to English outputs, plain-language rules to German outputs, and a homelab glossary. It exempts `Knowledgebase Input`, `kb-*` vault jobs, `Kleinanzeigen`, and `Food Tracker`. Repo prompts, skills, and `.agents/rules/guide.md` match this policy without bulk-rewriting existing docs.
     - [ ] One-time logins as `kay`: `hermes auth add nous` (then `hermes model`); `agy` and `ob` are done.
     - [ ] Hermes on Matrix: `MATRIX_HOMESERVER=http://10.1.23.12:8008`, the `hermes` bot's access token and `MATRIX_ALLOWED_USERS` in `~/.hermes/.env`; STT through Speaches (`stt.provider: openai`, `stt.openai.base_url: http://10.1.23.12:8000/v1`, `stt.openai.model: deepdml/faster-whisper-large-v3-turbo-ct2` in `config.yaml`).
@@ -210,7 +210,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
     - [x] Clone the OVMF NixOS template to `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) and read its SSH host key.
     - [x] Add `dev-node` and `secrets/dev-gh-hosts.age` to `NixOS/secrets.nix`, run `agenix -r`, and encrypt `secrets/dev-gh-hosts.age`.
     - [x] Bootstrap `dev-node` (`Comin` and `code-server` are active; `/home/stefan/.config/gh/hosts.yml` is deployed).
-    - [ ] Install `agy` as `stefan` (tracked in #40), register Remote Control, connect `Executor`, and verify `https://code.home.stefancyliax.de`.
+    - [ ] Sign in to declarative `agy` as `stefan` (`pkgs-agents.antigravity-cli` and `agy-remote-control.service` are in the flake), connect `Executor`, and verify `https://code.home.stefancyliax.de`.
 - [x] **Matrix homeserver:** Private Synapse (`server_name` `matrix.home.stefancyliax.de`) in the `agent-tools-stack` for chatting with Hermes and Antigravity (`agy`) in threads, push through ntfy (UnifiedPush). See [architecture.md](docs/architecture.md#matrix-homeserver).
     - [x] In the repo: `synapse` + `synapse-db` in the stack with `homeserver.yaml` as an inline Compose config, Caddy route, ntfy `base-url` on HTTPS, Homepage tile.
     - [x] `SYNAPSE_DB_PASSWORD` in the Dockhand stack env; `secrets.yaml` and signing key in the volume; accounts `stefan` and `hermes` (the `@agy` account is tracked under `agy-matrix-bridge` above).
@@ -220,7 +220,7 @@ Plan and rationale: [architecture.md](docs/architecture.md#workload-placement), 
 - [x] **Retire `work-tools-node`:** Removed `work-tools-node` from `NixOS/flake.nix`, `NixOS/secrets.nix`, `NixOS/nodes/work-tools-node/`, `work-tools-stack/`, `.github/workflows/dockhand-work-tools.yml`, `infra-stack/victoriametrics/scrape.yml`, `NixOS/nodes/agent-node/agy-rules/asd-ste100.md`, and `.agents/skills/homelab-log-review/SKILL.md`. Delete the `work-tools-stack` entry in Dockhand if still present.
 - [x] **`nuc`:** Bare-metal NixOS node for development (i3-8109U, 16 GB), set up and functional on Ethernet (`10.1.23.5`) with Comin and Agenix. See [deployment.md](docs/deployment.md#provisioning-the-nuc).
     - [x] Removed `claude-code` from `NixOS/nodes/nuc/configuration.nix` and dropped `pkgs-claude` from `nuc` in `NixOS/flake.nix`.
-    - [ ] Move `nuc` to Antigravity Remote Control (`herdr` removed from flake).
+    - [ ] Sign in to declarative `agy` on `nuc` as `stefan` to activate `agy-remote-control.service` (`pkgs-agents.antigravity-cli` and `NixOS/modules/agy-remote-control.nix` are enabled).
 - [ ] **Observability & ingress for new guests:** Scrape targets, Homepage entries and Caddy routes for `vault` and every new node.
 
 ### Completed

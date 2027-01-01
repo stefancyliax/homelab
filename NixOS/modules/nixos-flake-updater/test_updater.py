@@ -59,7 +59,7 @@ def _make_config(tmp_dir: Path) -> updater.Config:
         repo_dir=tmp_dir / "repo",
         state_dir=tmp_dir / "state",
         worktree_dir=worktree,
-        agy_bin="/home/kay/.local/bin/agy",
+        agy_bin="/run/current-system/sw/bin/agy",
         agy_model="gemini-4-neon-high",
         agy_timeout="15m",
         subprocess_timeout=1020.0,

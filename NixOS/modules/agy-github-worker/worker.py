@@ -194,7 +194,7 @@ class Config:
             state_dir=state_dir,
             worktrees_dir=state_dir / "worktrees",
             poll_interval=max(15.0, float(os.environ.get("POLL_INTERVAL", "60"))),
-            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
             agy_model=os.environ.get("AGY_MODEL", "gemini-4-neon-high"),
             agy_timeout=timeout_str,
             subprocess_timeout=parse_duration_seconds(timeout_str, default=1200.0) + 120.0,
@@ -805,7 +805,7 @@ class GitHubWorker:
         )
 
         env = os.environ.copy()
-        env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+        env["PATH"] = f"/run/current-system/sw/bin:/home/kay/.local/bin:{env.get('PATH', '')}"
 
         LOG.info(
             "Running agy (cwd=%s, model=%s, resume=%s, readonly=%s)",

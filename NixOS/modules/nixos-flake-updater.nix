@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, pkgs-agents, ... }:
 
 let
   matrixFormat = import ./lib/matrix-format.nix { inherit pkgs; };
@@ -67,7 +67,7 @@ in
       GH_HOSTS_FILE = ghHostsPath;
       REPO_DIR = repoDir;
       STATE_DIR = stateDir;
-      AGY_BIN = "/home/kay/.local/bin/agy";
+      AGY_BIN = "${pkgs-agents.antigravity-cli}/bin/agy";
       AGY_MODEL = "gemini-4-neon-high";
       AGY_TIMEOUT = "15m";
       AGY_CANARY_TIMEOUT = "25m";

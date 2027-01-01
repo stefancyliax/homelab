@@ -1,4 +1,4 @@
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, pkgs-agents, ... }:
 
 let
   matrixFormat = import ./lib/matrix-format.nix { inherit pkgs; };
@@ -51,7 +51,7 @@ in
     ];
 
     environment = {
-      AGY_BIN = "/home/kay/.local/bin/agy";
+      AGY_BIN = "${pkgs-agents.antigravity-cli}/bin/agy";
       BWRAP_BIN = "${pkgs.bubblewrap}/bin/bwrap";
       AGY_PROJECT = "Homelab";
       AGY_MODEL = "gemini-helium-medium";

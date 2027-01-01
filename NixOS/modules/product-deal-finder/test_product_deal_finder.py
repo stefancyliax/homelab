@@ -667,7 +667,7 @@ class RunnerAndThreadPayloadTests(unittest.TestCase):
             )
 
             cfg = runner.Config(
-                agy_bin="/home/kay/.local/bin/agy",
+                agy_bin="/run/current-system/sw/bin/agy",
                 bwrap_bin=None,
                 agy_project="Homelab",
                 agy_model="gemini-helium-medium",
@@ -801,7 +801,7 @@ class RunnerAndThreadPayloadTests(unittest.TestCase):
             self.assertEqual(rc, 0)
 
             cfg = runner.Config(
-                agy_bin="/home/kay/.local/bin/agy",
+                agy_bin="/run/current-system/sw/bin/agy",
                 bwrap_bin=None,
                 agy_project="Homelab",
                 agy_model="gemini-helium-medium",
