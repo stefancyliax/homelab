@@ -66,6 +66,9 @@ For full hardware specs, networking, and service placement details, see [docs/ar
 
 - [x] **GitHub Runner:** `runner-node` runs on `vault`, declared in the flake (`modules/github-runner.nix`) and managed via Comin; runner package bumps are proposed alongside weekly flake updates by `nixos-flake-updater` on `agent-node` (retiring `update-runner.yml`). The legacy VM on `phil` is retired. See [deployment.md](docs/deployment.md#cicd-pipeline).
 - [x] **Home Assistant Migration:** Configuration and data migrated from the legacy instance to the HAOS VM.
+- [ ] **Home Assistant Authelia OIDC SSO:** Enroll `HAOS` into `Authelia` OIDC through `hass-oidc-auth` (HACS). See [home-assistant.md](docs/home-assistant.md#single-sign-on-authelia-oidc).
+    - [x] In the repo: `homeassistant` OIDC client in `infra-stack/authelia/configuration.yml` (placeholder PBKDF2 hash), updated `Caddyfile` comment, and `docs/deployment.md` / `docs/home-assistant.md` updates.
+    - [ ] Manual cutover: replace the PBKDF2 hash in `Authelia`, configure `hass-oidc-auth` in `HAOS`, and verify SSO, local fallback, and `Executor` health.
 - [x] **Storage Configuration:** 512 GB SSD is formatted with ext4 and mounted at `/mnt/data` on the `services-node` for application data and media.
 - [x] **GPU Worker Setup:** Provisioned with NixOS, Nvidia drivers, CUDA, and llama-swap. Functional as a dedicated AI worker. See [gpu-worker.md](docs/gpu-worker.md).
 - [x] **GPU Top:** `nvtop` deployed on the `gpu-worker` node.

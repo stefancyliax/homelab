@@ -421,7 +421,7 @@ Mark the service as enrolled in the table below.
 | Frigate | ❌ None | 🔲 Planned | Reverse proxy | Needs auth proxy in front |
 | **Dedicated VMs / Nodes** | | | | |
 | Code Server (`code.home.stefancyliax.de`) | ❌ None | ✅ Enrolled | Auth Proxy | Protected via `Authelia` `forward_auth` (`two_factor`, `group:admins` only); `dev-node` firewall restricts port `4444` to `10.1.23.184` |
-| Home Assistant | ✅ Native | 🔲 Planned | OAuth2/OIDC | Via auth provider integration |
+| Home Assistant | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Uses `hass-oidc-auth` (HACS) with `client_secret_post`, PKCE `S256`, callback `/auth/oidc/callback`, and `one_factor`. Maps `admins` to admin with `automatic_user_linking` and `default_redirect` (bypass via `/?skip_oidc_redirect=true`). `Caddy` omits `forward_auth` so `Executor` tokens work. See [home-assistant.md](home-assistant.md#single-sign-on-authelia-oidc) |
 | Proxmox VE | ✅ Native | ✅ Enrolled | OAuth2/OIDC | Built-in OpenID Connect realm, username-claim set to `preferred_username` |
 
 ### Implementation Notes
