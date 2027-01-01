@@ -46,7 +46,7 @@ in
 
       # Skip cleanly on unauthenticated nodes until the user completes `agy` login.
       unitConfig = {
-        ConditionPathExists = "${cfg.homeDir}/.gemini/antigravity-cli/antigravity-oauth-token";
+        ConditionPathExistsGlob = "${cfg.homeDir}/.gemini/antigravity-cli/antigravity-oauth-token*";
         StartLimitIntervalSec = 0;
       };
 
