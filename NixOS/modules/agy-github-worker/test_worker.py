@@ -455,7 +455,8 @@ class PollOnceTests(unittest.TestCase):
                 "state": "open",
                 "title": "feat: bot PR",
                 "html_url": "https://github.com/stefancyliax/homelab/pull/60",
-                "user": {"login": "bot-stefancyliax"},
+                "user": {"login": "stefancyliax"},
+                "assignees": [{"login": "bot-stefancyliax"}],
                 "pull_request": {"url": "https://api.github.com/repos/stefancyliax/homelab/pulls/60"},
                 "head": {"sha": "sha_bot_1", "ref": "agy/issue-60"},
             }
@@ -464,7 +465,8 @@ class PollOnceTests(unittest.TestCase):
                 "state": "open",
                 "title": "feat: manual PR",
                 "html_url": "https://github.com/stefancyliax/homelab/pull/61",
-                "user": {"login": "stefancyliax"},
+                "user": {"login": "bot-stefancyliax"},
+                "assignees": [{"login": "stefancyliax"}],
                 "pull_request": {"url": "https://api.github.com/repos/stefancyliax/homelab/pulls/61"},
                 "head": {"sha": "sha_manual_1", "ref": "stefan/manual"},
             }
@@ -614,6 +616,44 @@ class PollOnceTests(unittest.TestCase):
             triggers3 = self._drain_queue(gw)
             self.assertEqual(len(triggers3), 1)
             self.assertEqual(triggers3[0].head_sha, "commit_sha_2")
+
+    def test_assigning_bot_to_open_pr_enqueues_pr_assigned_immediately(self) -> None:
+        with TemporaryDirectory() as tmp:
+            gw = worker.GitHubWorker(_make_config(Path(tmp)))
+            manual_pr = {
+                "number": 31,
+                "state": "open",
+                "title": "docs: rewrite documentation",
+                "html_url": "https://github.com/stefancyliax/homelab/pull/31",
+                "user": {"login": "stefancyliax"},
+                "assignees": [{"login": "bot-stefancyliax"}],
+                "pull_request": {"url": "https://api.github.com/repos/stefancyliax/homelab/pulls/31"},
+                "head": {"sha": "sha_pr31", "ref": "claude/stoic-panini"},
+            }
+            responses: dict[str, Any] = {
+                "/repos/stefancyliax/homelab/issues": [manual_pr],
+                "/repos/stefancyliax/homelab/issues/31/events": [
+                    {
+                        "id": 9931,
+                        "event": "assigned",
+                        "assigner": {"login": "stefancyliax"},
+                        "assignee": {"login": "bot-stefancyliax"},
+                    }
+                ],
+                "/repos/stefancyliax/homelab/issues/comments": [],
+                "/repos/stefancyliax/homelab/pulls/comments": [],
+                "/repos/stefancyliax/homelab/pulls": [manual_pr],
+            }
+            gw.gh_get = AsyncMock(side_effect=lambda path, **_kw: responses.get(path))  # type: ignore[method-assign]
+
+            asyncio.run(gw.poll_once())
+            triggers = self._drain_queue(gw)
+            self.assertEqual(len(triggers), 1)
+            self.assertEqual(triggers[0].kind, "pr_assigned")
+            self.assertEqual(triggers[0].number, 31)
+            self.assertTrue(triggers[0].is_pr)
+            self.assertTrue(triggers[0].is_bot_pr)
+            self.assertEqual(triggers[0].trigger_id, "event:9931")
 
 
 class ProcessTriggerTests(unittest.TestCase):
@@ -804,6 +844,7 @@ class ProcessTriggerTests(unittest.TestCase):
             self.assertEqual(gw.state.items["issue:12"]["last_reviewed_sha"], "sha_attempt_2")
             self.assertEqual(gw.state.items["issue:12"]["fix_loops_used"], 1)
             gw.send_matrix_message.assert_awaited_once()
+            gw.set_pr_assignees.assert_awaited_once_with(55, ["bot-stefancyliax"])
             self.assertEqual(
                 [c.args for c in gw.set_issue_status.await_args_list],
                 [(12, worker.STATUS_IN_PROGRESS), (12, worker.STATUS_IN_REVIEW)],
@@ -820,7 +861,8 @@ class ProcessTriggerTests(unittest.TestCase):
                 "state": "open",
                 "title": "feat: stub",
                 "html_url": "https://github.com/stefancyliax/homelab/pull/99",
-                "user": {"login": "bot-stefancyliax"},
+                "user": {"login": "stefancyliax"},
+                "assignees": [{"login": "bot-stefancyliax"}],
                 "head": {"sha": "sha_stuck", "ref": "agy/issue-99"},
                 "base": {"ref": "main"},
             }
@@ -854,6 +896,7 @@ class ProcessTriggerTests(unittest.TestCase):
 
             self.assertEqual(gw.run_agy.await_count, 5)
             self.assertEqual(gw.submit_pr_review.await_count, 3)
+            gw.set_pr_assignees.assert_awaited_once_with(99, ["stefancyliax"])
             gw.post_issue_comment.assert_awaited_once()
             escalation_body = gw.post_issue_comment.await_args.args[1]
             self.assertIn("@stefancyliax", escalation_body)

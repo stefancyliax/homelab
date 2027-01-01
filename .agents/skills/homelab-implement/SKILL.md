@@ -43,7 +43,7 @@ Use this skill to implement clarified issues (`Entropy: 0/10`), fix deterministi
    - Commit with Conventional Commits (`feat(...)`, `fix(...)`, `docs(...)`, `chore(...)`).
    - Push the feature branch (`git push -u origin HEAD`).
    - Open the PR:
-     - When the branch is complete: open a Ready-for-Review PR (`gh pr create -R stefancyliax/homelab --base main`) and return `STATUS: PR_OPENED`.
+     - When the branch is complete: open a Ready-for-Review PR assigned to `bot-stefancyliax` (`gh pr create -R stefancyliax/homelab --base main --assignee bot-stefancyliax`) and return `STATUS: PR_OPENED`.
      - When pre-merge repo additions are missing: open a Draft PR (`gh pr create -R stefancyliax/homelab --base main --draft --assignee stefancyliax`, never assign `bot-stefancyliax`), post a clear PR comment with missing files and exact checkout/commit/push commands, and return `STATUS: PR_NEEDS_USER_ACTION`.
    - Update the issue's `**Entropy:**` line via `gh issue edit` to `**Entropy:** 0/10 — All implementation questions resolved and implemented in PR #<pr-number>.`.
 2. **Deterministic check fix (`check_fix`):**
@@ -57,10 +57,10 @@ Use this skill to implement clarified issues (`Entropy: 0/10`), fix deterministi
    - Commit and push to the feature branch.
    - Post a concise English reply comment on the PR listing the fixes.
    - Return `STATUS: PR_UPDATED`.
-4. **Human PR follow-up (`pr_comment` or `pr_review_comment`):**
-   - Read the PR, diff, and triggering comment from `@stefancyliax`.
+4. **PR assignment or human PR follow-up (`pr_assigned`, `pr_comment`, or `pr_review_comment`):**
+   - Read the PR, diff, open `CHANGES_REQUESTED` reviews, and comments (`gh pr view <pr-number> -R stefancyliax/homelab --comments`).
    - If genuine ambiguities remain, do not guess. Post concise numbered clarifying questions on the PR and return `STATUS: NEEDS_CLARIFICATION`.
-   - Otherwise apply the requested changes, update tests and docs, commit, push, and post a concise reply comment on the PR.
+   - Otherwise apply the requested changes or resolve blocking review findings and merge conflicts, update tests and docs, commit, push, and post a concise reply comment on the PR.
    - If pre-merge repo additions are still missing: keep the PR as Draft assigned to `stefancyliax` (never `bot-stefancyliax`), list what is still missing in the PR comment, and return `STATUS: PR_NEEDS_USER_ACTION`.
    - If all pre-merge repo additions are in place: mark a Draft PR Ready for Review (`gh pr ready <pr-number> -R stefancyliax/homelab`) and return `STATUS: PR_UPDATED`.
 

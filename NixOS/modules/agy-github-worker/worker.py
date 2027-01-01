@@ -8,9 +8,10 @@ from `stefancyliax` and orchestrates three specialized agents plus deterministic
   the issue body, and scores `Entropy` (0-10) until `0/10`.
 - 2. Implementation agent (`homelab-implement`, isolated Git worktree, `bot-stefancyliax`):
   implements clarified issues (`Entropy: 0/10`), fixes deterministic check failures or
-  `REQUEST_CHANGES` review findings, handles PR comments (every comment on
-  `bot-stefancyliax` PRs without `@mention`; `@bot-stefancyliax` mentions on manual PRs),
-  and opens either a Ready-for-Review PR or a Draft PR assigned to `stefancyliax`
+  `REQUEST_CHANGES` review findings, handles PR assignment (`pr_assigned`) and PR
+  comments (every comment on PRs assigned to `bot-stefancyliax` without `@mention`;
+  `@bot-stefancyliax` mentions on other PRs), and opens either a Ready-for-Review PR
+  assigned to `bot-stefancyliax` or a Draft PR assigned to `stefancyliax`
   (`PR_NEEDS_USER_ACTION`) when pre-merge repo additions are required.
 - 3. Deterministic checks (`worker.py`): runs `./NixOS/check-nodes.sh` (for `NixOS/`
   edits), `pytest`, `python3 -m py_compile`, and `bash -n`, feeding failures back to
@@ -20,7 +21,8 @@ from `stefancyliax` and orchestrates three specialized agents plus deterministic
   commit (`pr.head.sha`) on open PRs, submits a native PR review (`APPROVE`,
   `REQUEST_CHANGES`, or `COMMENT`), emits a `Review & Risk` GitHub Check Run with an
   independent `Risk` score (0-10), and triggers up to `MAX_FIX_LOOPS` automatic fix
-  loops on `bot-stefancyliax` PRs before escalating to `@stefancyliax`.
+  loops on PRs assigned to `bot-stefancyliax` before escalating and reassigning to
+  `@stefancyliax`.
 
 Posts Matrix notifications to the Homelab room via `@agy` when a PR is opened,
 updated, escalated, or on worker errors. Tracks workflow progress with native GitHub
@@ -572,7 +574,7 @@ def get_issue_status_name(issue_obj: dict[str, Any] | None) -> str | None:
 @dataclasses.dataclass
 class Trigger:
     trigger_id: str
-    kind: str  # issue_assigned | issue_assigned_comment | issue_mention_update | pr_comment | pr_review_comment | pr_commit_review
+    kind: str  # issue_assigned | issue_assigned_comment | issue_mention_update | pr_assigned | pr_comment | pr_review_comment | pr_commit_review
     number: int  # issue or PR number
     is_pr: bool
     title: str
@@ -714,6 +716,12 @@ class GitHubWorker:
 
     def _repo_path(self, suffix: str) -> str:
         return f"/repos/{self.config.github_repo}{suffix}"
+
+    def _is_assigned_to_bot(self, obj: dict[str, Any]) -> bool:
+        assignees = {
+            str(a.get("login") or "").lower() for a in (obj.get("assignees") or [])
+        }
+        return self.config.bot_user.lower() in assignees
 
     async def gh_get(
         self, path: str, *, params: dict[str, Any] | None = None, etag_key: str | None = None
@@ -1281,6 +1289,16 @@ class GitHubWorker:
             if item.get("pr_number"):
                 lines.append(f"- Existing PR: #{item['pr_number']}")
 
+        if mode == "pr_assigned":
+            lines.append("")
+            lines.append(
+                f"@{self.config.allowed_actor} assigned `@{self.config.bot_user}` to this open PR. "
+                f"Inspect the PR diff, open `CHANGES_REQUESTED` reviews (including `Review & Risk` findings), "
+                f"and comments (`gh pr view {trigger.number} -R {self.config.github_repo} --comments`). "
+                "Fix all blocking issues or merge conflicts, update docs and tests as needed, commit, push, "
+                "and post a concise reply comment on the PR."
+            )
+
         if mode in {"pr_comment", "pr_review_comment"} and trigger.comment_body:
             lines.append("")
             lines.append(f"Triggering comment from @{self.config.allowed_actor}:")
@@ -1311,7 +1329,8 @@ class GitHubWorker:
             "secrets, SSH keys, hardware configs, or `.github/workflows/*` edits), open or keep a Draft PR (`--draft`), "
             "assign it to `stefancyliax` (never `bot-stefancyliax`), post a clear PR comment listing what is missing "
             "and the exact steps to commit and push to the PR branch, and return `STATUS: PR_NEEDS_USER_ACTION`. "
-            "Otherwise open a Ready-for-Review PR (`Closes #<n>`) or mark a Draft PR Ready for Review once complete. "
+            "Otherwise open a Ready-for-Review PR (`Closes #<n>`, `--assignee bot-stefancyliax`) or mark a Draft PR "
+            "Ready for Review once complete. "
             "`worker.py` runs deterministic checks and the independent Review & Risk agent automatically after you "
             "finish. End with the required STATUS/PR_URL/ENTROPY/RISK/SUMMARY footer (SUMMARY in concise German)."
         )
@@ -1765,6 +1784,8 @@ class GitHubWorker:
                             text=check_report.format_markdown(),
                         )
                         item["last_reviewed_sha"] = head_sha
+                    if tracked_pr_num is not None:
+                        await self.set_pr_assignees(tracked_pr_num, [self.config.allowed_actor])
                     await self.post_issue_comment(
                         target_num,
                         f"@{self.config.allowed_actor} Deterministic validation checks still fail after "
@@ -1846,13 +1867,14 @@ class GitHubWorker:
                                 latest_footer[key] = val
                         continue
 
-                    # Exhausted MAX_FIX_LOOPS -> escalate to @stefancyliax
+                    # Exhausted MAX_FIX_LOOPS -> escalate and hand back to @stefancyliax
                     LOG.warning(
                         "PR #%d still has REQUEST_CHANGES after %d/%d automatic fix loops; escalating",
                         pr_num,
                         fix_loops,
                         self.config.max_fix_loops,
                     )
+                    await self.set_pr_assignees(pr_num, [self.config.allowed_actor])
                     await self.post_issue_comment(
                         pr_num,
                         f"@{self.config.allowed_actor} `Review & Risk` still requests changes after "
@@ -1883,6 +1905,8 @@ class GitHubWorker:
                     await self.set_pr_assignees(pr_num, [self.config.allowed_actor])
                     if not pr_obj.get("draft") and pr_obj.get("node_id"):
                         await self.convert_pr_to_draft(str(pr_obj["node_id"]))
+                elif is_bot_pr and not self._is_assigned_to_bot(pr_obj):
+                    await self.set_pr_assignees(pr_num, [self.config.bot_user])
 
                 if not trigger.is_pr:
                     await self.set_issue_status(trigger.number, STATUS_IN_REVIEW)
@@ -1961,8 +1985,7 @@ class GitHubWorker:
                     LOG.info("Skipping pr_commit_review on #%d: %s already reviewed", trigger.number, live_sha[:8])
                     return
 
-                pr_author = str((pr_data.get("user") or {}).get("login") or "").lower()
-                is_bot_pr = pr_author == self.config.bot_user.lower()
+                is_bot_pr = self._is_assigned_to_bot(pr_data)
                 wt_path, branch = await self.ensure_worktree(trigger, item)
                 item["worktree_path"] = str(wt_path)
                 item["branch"] = branch
@@ -2283,18 +2306,17 @@ class GitHubWorker:
         )
         if isinstance(issues, list):
             for iss in issues:
-                if "pull_request" in iss:
-                    continue
+                is_pr = "pull_request" in iss
                 author = str((iss.get("user") or {}).get("login") or "").lower()
                 if author not in self.config.allowed_authors:
                     continue
                 num = int(iss["number"])
-                if num in self.processing_issues:
+                if is_pr:
+                    if num in self.processing_prs:
+                        continue
+                elif num in self.processing_issues:
                     continue
-                assignees = {
-                    str(a.get("login") or "").lower() for a in (iss.get("assignees") or [])
-                }
-                if self.config.bot_user.lower() not in assignees:
+                if not self._is_assigned_to_bot(iss):
                     continue
 
                 events = await self.gh_get(
@@ -2323,23 +2345,27 @@ class GitHubWorker:
                     enqueued = await self.enqueue(
                         Trigger(
                             trigger_id=latest_trigger_id,
-                            kind="issue_assigned",
+                            kind="pr_assigned" if is_pr else "issue_assigned",
                             number=num,
-                            is_pr=False,
+                            is_pr=is_pr,
                             title=str(iss.get("title") or ""),
                             html_url=str(iss.get("html_url") or ""),
                             is_assigned=True,
-                            current_status=get_issue_status_name(iss),
+                            is_bot_pr=is_pr,
+                            current_status=None if is_pr else get_issue_status_name(iss),
                         )
                     )
                     if enqueued:
-                        assigned_in_this_poll.add(num)
+                        if is_pr:
+                            pr_commented_in_this_poll.add(num)
+                        else:
+                            assigned_in_this_poll.add(num)
 
         # 2. Check issue & PR conversation comments by stefancyliax:
         #    - On assigned issues: every comment triggers Spec (and Implementation once 0/10)
         #    - On unassigned issues: only @bot-stefancyliax mentions trigger read-only Spec update
-        #    - On bot-stefancyliax PRs: every comment triggers Implementation without @mention
-        #    - On manual PRs: only @bot-stefancyliax mentions trigger Implementation
+        #    - On PRs assigned to bot-stefancyliax: every comment triggers Implementation without @mention
+        #    - On other PRs: only @bot-stefancyliax mentions trigger Implementation
         since = self.state.comments_since
         params: dict[str, Any] = {"sort": "created", "direction": "asc", "per_page": 50}
         if since:
@@ -2389,7 +2415,7 @@ class GitHubWorker:
 
                 is_pr = "pull_request" in parent
                 if is_pr:
-                    is_bot_pr = parent_author == self.config.bot_user.lower()
+                    is_bot_pr = self._is_assigned_to_bot(parent)
                     if not is_bot_pr and not has_mention:
                         self.state.mark_processed(seen_unassigned_id)
                         state_dirty = True
@@ -2454,8 +2480,8 @@ class GitHubWorker:
                     state_dirty = True
 
         # 3. Check inline PR review comments:
-        #    - On bot-stefancyliax PRs: every inline comment triggers Implementation without @mention
-        #    - On manual PRs: requires @bot-stefancyliax mention
+        #    - On PRs assigned to bot-stefancyliax: every inline comment triggers Implementation without @mention
+        #    - On other PRs: requires @bot-stefancyliax mention
         review_comments = await self.gh_get(
             self._repo_path("/pulls/comments"), params=params, etag_key="pr_comments"
         )
@@ -2492,7 +2518,7 @@ class GitHubWorker:
                     state_dirty = True
                     continue
 
-                is_bot_pr = pr_author == self.config.bot_user.lower()
+                is_bot_pr = self._is_assigned_to_bot(pr_data)
                 if not is_bot_pr and not has_mention:
                     self.state.mark_processed(seen_no_mention_id)
                     state_dirty = True
@@ -2550,7 +2576,7 @@ class GitHubWorker:
                         is_pr=True,
                         title=str(pr.get("title") or ""),
                         html_url=str(pr.get("html_url") or ""),
-                        is_bot_pr=(pr_author == self.config.bot_user.lower()),
+                        is_bot_pr=self._is_assigned_to_bot(pr),
                         head_sha=head_sha,
                         head_ref=head_ref,
                     )
