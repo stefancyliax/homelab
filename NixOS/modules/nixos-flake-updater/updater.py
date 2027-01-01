@@ -249,7 +249,7 @@ class Config:
             repo_dir=Path(os.environ.get("REPO_DIR", "/home/kay/workspace/homelab")),
             state_dir=state_dir,
             worktree_dir=state_dir / "worktree",
-            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
             agy_model=os.environ.get("AGY_MODEL", "gemini-4-neon-high"),
             agy_timeout=timeout_str,
             subprocess_timeout=parse_duration_seconds(timeout_str, default=900.0) + 120.0,
@@ -276,7 +276,7 @@ def run_cmd(
     extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+    env["PATH"] = f"/run/current-system/sw/bin:/home/kay/.local/bin:{env.get('PATH', '')}"
     if extra_env:
         env.update(extra_env)
     proc = subprocess.run(

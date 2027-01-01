@@ -80,7 +80,7 @@ class Config:
         seed_raw = os.environ.get("BRIDGE_SEED_DIR", "").strip()
 
         return cls(
-            agy_bin=os.environ.get("AGY_BIN", "/home/kay/.local/bin/agy"),
+            agy_bin=os.environ.get("AGY_BIN", "/run/current-system/sw/bin/agy"),
             agy_project=project_raw or None,
             agy_model=os.environ.get("AGY_MODEL", "gemini-4-neon-medium").strip()
             or "gemini-4-neon-medium",
@@ -234,7 +234,7 @@ def run_agy(config: Config, prompt: str) -> AgyResult:
     )
 
     env = os.environ.copy()
-    env["PATH"] = f"/home/kay/.local/bin:/run/current-system/sw/bin:{env.get('PATH', '')}"
+    env["PATH"] = f"/run/current-system/sw/bin:/home/kay/.local/bin:{env.get('PATH', '')}"
 
     LOG.info(
         "Running agy (project=%s, model=%s, cwd=%s, timeout=%s)",

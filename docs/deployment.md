@@ -247,6 +247,22 @@ nix flake update nixpkgs-runner
    journalctl -u comin.service -n 30 --no-pager
    ```
 
+#### Agent CLI Versions
+
+`agent-node`, `dev-node`, and `nuc` install fast-moving agent CLIs from a dedicated `nixpkgs-agents` input (`nixos-unstable`):
+
+- `antigravity-cli` (`agy`) on `agent-node`, `dev-node`, and `nuc`
+- `obsidian-headless` (`ob`) on `agent-node`
+
+These packages cannot self-update from the Nix store. `nixos-flake-updater` bumps `nixpkgs-agents` weekly, and `Comin` restarts `agy-remote-control.service` on the new binary. Keeping `nixpkgs-agents` separate from `nixpkgs-unstable` avoids rebuilding CUDA packages on `gpu-worker`.
+
+Run this command to bump `nixpkgs-agents` by hand:
+
+```bash
+cd NixOS
+nix flake update nixpkgs-agents
+```
+
 ### Provisioning `dev-node`
 
 `dev-node` runs on `vault` (`6` vCPUs, `12 GB` RAM, static IP `10.1.23.111`) as a clone of the OVMF NixOS template. Follow these steps to bring `dev-node` online:
@@ -269,10 +285,10 @@ nix flake update nixpkgs-runner
    ```bash
    sudo nixos-rebuild switch --flake 'github:stefancyliax/homelab?dir=NixOS#dev-node'
    ```
-8. Install `agy` upstream as `stefan`, sign in, connect `Executor`, and start Remote Control:
+8. Sign in to `agy` as `stefan`, connect `Executor`, and start `agy-remote-control.service`:
    ```bash
-   curl -fsSL https://antigravity.google/cli/install.sh | bash
-   agy remote-control start --name dev-node
+   agy
+   sudo systemctl start agy-remote-control.service
    ```
 9. Verify `code-server` at `https://code.home.stefancyliax.de` behind `Authelia` (`two_factor`, `group:admins`).
 
