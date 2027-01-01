@@ -91,7 +91,7 @@
 	}
 
 
-	# Home Assistant (Direct Proxy, uses built-in authentication)
+	# Home Assistant (OIDC SSO via hass-oidc-auth; no forward_auth so Executor /api/* and /api/mcp bearer tokens work)
 	@homeassistant host homeassistant.home.stefancyliax.de
 	handle @homeassistant {
 		reverse_proxy 10.1.23.162:8123

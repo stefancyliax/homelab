@@ -26,6 +26,75 @@ http:
     - 10.1.23.184 # Caddy reverse proxy (infra-node)
 ```
 
+## Single Sign-On (Authelia OIDC)
+
+`HAOS` signs browser and Companion App users in through `Authelia` over OpenID Connect (OIDC). The `hass-oidc-auth` custom integration from HACS provides this login flow.
+
+`Caddy` proxies `https://homeassistant.home.stefancyliax.de` directly without `forward_auth`. This keeps the Long-Lived Access Token for `Executor` working on `/api/mcp` and `/api/*`.
+
+| Aspect | Detail |
+|---|---|
+| Integration | `hass-oidc-auth` (HACS custom integration) |
+| Client ID | `homeassistant` (confidential client in `infra-stack/authelia/configuration.yml`) |
+| Auth method & PKCE | `client_secret_post`, PKCE `S256`, `one_factor` policy for all household accounts |
+| Redirect URI | `https://homeassistant.home.stefancyliax.de/auth/oidc/callback` |
+| Scopes | `openid`, `profile`, `email`, `groups` |
+| Role mapping | OIDC group `admins` grants admin privileges; all other household users receive standard access |
+| Local fallback | Keep the built-in `homeassistant` provider enabled; open `https://homeassistant.home.stefancyliax.de/?skip_oidc_redirect=true` to bypass OIDC |
+
+### Secret Setup
+
+1. Generate a client secret and PBKDF2 hash with `Authelia`:
+
+   ```bash
+   docker run --rm authelia/authelia:latest authelia crypto hash generate pbkdf2 \
+     --variant sha512 --random --random.length 72 --random.charset rfc3986
+   ```
+
+2. Replace `client_secret` for `homeassistant` in `infra-stack/authelia/configuration.yml` with the PBKDF2 digest.
+3. Deploy `infra-stack` with `Dockhand`.
+4. Save the plain-text password in `HAOS` `secrets.yaml`:
+
+   ```yaml
+   oidc_client_secret: "<plain-text-secret>"
+   ```
+
+### HAOS Configuration
+
+1. Install `hass-oidc-auth` through HACS in `HAOS`.
+2. Add the `auth_oidc` block to `configuration.yaml` in `HAOS`:
+
+   ```yaml
+   auth_oidc:
+     client_id: "homeassistant"
+     client_secret: !secret oidc_client_secret
+     discovery_url: "https://auth.home.stefancyliax.de/.well-known/openid-configuration"
+     display_name: "Authelia"
+     groups_scope: "groups"
+     features:
+       automatic_user_linking: true
+       include_groups_scope: true
+       default_redirect: false  # Set to true after verifying OIDC login
+     claims:
+       display_name: "name"
+       username: "preferred_username"
+       groups: "groups"
+     roles:
+       admin: "admins"
+   ```
+
+3. Restart Home Assistant.
+4. Sign in from a browser to link your existing account through `automatic_user_linking`.
+5. Set `default_redirect: true` after browser login succeeds.
+6. Restart Home Assistant.
+7. Sign in with the Android or iOS Companion App.
+   Complete the `/auth/oidc/device` prompt in a browser if the app shows a code.
+8. Test emergency local login at `https://homeassistant.home.stefancyliax.de/?skip_oidc_redirect=true`.
+9. Run `mcpHealth` in `Executor` to verify that agent access still works.
+
+> [!NOTE]
+> Usernames in `Authelia` and `HAOS` must match for `automatic_user_linking` to link an existing account. `hass-oidc-auth` applies `roles` only when creating a new user. Existing linked accounts keep their current Home Assistant role.
+
 ## Supporting Tools
 
 While Home Assistant runs autonomously, several peripheral services support its data and physical capabilities:

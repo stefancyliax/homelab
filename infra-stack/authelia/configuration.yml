@@ -212,3 +212,23 @@ identity_providers:
         redirect_uris:
           - https://executor.home.stefancyliax.de/api/auth/callback/sso
 
+      - client_id: homeassistant
+        client_name: Home Assistant
+        # Placeholder PBKDF2 hash (unrecoverable random value); replace with a hash from `authelia crypto hash generate pbkdf2`
+        client_secret: '$pbkdf2-sha512$310000$GkpD2GW5gv0LauU1rDBU2A$ybUDr29QXFjYhEZiYtRofArON5azw6XFTWYO6g0hkzzOv3dJR8rM86vq4yNbdqy27wkLEwwrrrpupOsnwD6KRA'
+        public: false
+        token_endpoint_auth_method: client_secret_post
+        authorization_policy: one_factor
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        response_types:
+          - code
+        scopes:
+          - openid
+          - profile
+          - email
+          - groups
+        redirect_uris:
+          - https://homeassistant.home.stefancyliax.de/auth/oidc/callback
+
