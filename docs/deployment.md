@@ -188,7 +188,7 @@ A dedicated NixOS VM (`runner-node`) runs a self-hosted GitHub Actions runner in
 
 1. Open GitHub **Settings → Developer settings → GitHub Apps → New GitHub App**.
 2. Name the app `homelab-reviewer` (or a unique slug) and disable **Webhook → Active**.
-3. Set repository permissions: `Contents: Read`, `Pull requests: Read & Write`, and `Checks: Read & Write`.
+3. Set repository permissions: `Contents: Read & Write`, `Pull requests: Read & Write`, and `Checks: Read & Write`. GitHub requires `Contents: Read & Write` so app approvals satisfy branch rulesets.
 4. Create the app, note its numeric **App ID**, and generate a private `.pem` key.
 5. Install the app on `stefancyliax/homelab`.
 6. Encrypt the `.pem` key with `Agenix`:
